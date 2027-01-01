@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 // Runs the packaged server the way the app does, against a temporary library: it must start,
-// answer, and exit cleanly when its input pipe closes. Uses no network beyond loopback.
+// answer, and exit cleanly when its input pipe closes. Then it runs by itself, as a background
+// service would run it. Uses no network beyond loopback.
 // --binary PATH checks another copy, such as the one inside a built app.
 import { spawn, execFileSync } from 'node:child_process';
 import { createInterface } from 'node:readline';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,6 +19,7 @@ const binary = values.binary ?? join(repo, 'src-tauri', 'binaries', `fn-internet
 const data = mkdtempSync(join(tmpdir(), 'fn-internet-smoke-'));
 const port = 4300 + (process.pid % 500);
 const fail = message => { throw new Error(message); };
+let alone;
 
 // Loads the embedded addon and leaves the real credential store alone.
 const keyStore = JSON.parse(execFileSync(binary, ['--check-key-store', 'load'], { encoding: 'utf8' }));
@@ -84,8 +87,33 @@ try {
   const restored = JSON.parse(execFileSync(binary, ['--restore-backup', backup.name, '--data-dir', data], { encoding: 'utf8' }));
   if (!restored.ok || restored.restored !== backup.name || !restored.setAside) fail(`--restore-backup failed: ${JSON.stringify(restored)}`);
 
-  process.stdout.write(`The packaged server loaded its key store addon, started, answered, searched, backed up, restored, stored a credential, and exited cleanly on ${process.platform}.\n`);
+  // With no app to tell it anything: it finds its settings, knows its own version, and says how it's doing in a file.
+  const app = join(data, 'app');
+  mkdirSync(app);
+  writeFileSync(join(app, 'desktop-settings.json'), JSON.stringify({ port, refreshEnabled: false }));
+  alone = spawn(binary, ['--service', '--settings', join(app, 'desktop-settings.json'), '--data-dir', data, '--dev-plain-credentials'], { stdio: 'ignore' });
+  const stopped = new Promise(done => alone.once('exit', done));
+  const status = () => { try { return JSON.parse(readFileSync(join(app, 'server-status.json'), 'utf8')); } catch { return null; } };
+  for (const until = Date.now() + 60_000; status()?.state !== 'running'; await new Promise(done => setTimeout(done, 100))) {
+    if (alone.exitCode !== null || Date.now() > until) fail(`The server did not run by itself: ${JSON.stringify(status())}`);
+  }
+  const { version } = JSON.parse(readFileSync(join(repo, 'package.json'), 'utf8'));
+  if ((await get('/server')).version !== version || status().version !== version) fail('A server that runs by itself did not know its version.');
+  if (process.platform === 'win32') alone.kill();
+  else {
+    const socket = connect(join(app, 'server.sock'));
+    const heard = createInterface({ input: socket })[Symbol.asyncIterator]();
+    const next = async () => JSON.parse((await heard.next()).value);
+    if ((await next()).event !== 'hello' || typeof (await next()).agentToken !== 'string') fail('The app could not join a server that runs by itself.');
+    socket.write('{"do":"stop"}\n');
+    const code = await Promise.race([stopped, new Promise(done => setTimeout(() => done('timeout'), 15_000))]);
+    if (code !== 0 || status().state !== 'stopped') fail(`Expected a clean exit when the app asked for one, got ${code}.`);
+  }
+  await stopped;
+
+  process.stdout.write(`The packaged server loaded its key store addon, started, answered, searched, backed up, restored, stored a credential, exited cleanly, and ran by itself on ${process.platform}.\n`);
 } finally {
   child.kill();
+  alone?.kill();
   rmSync(data, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 }

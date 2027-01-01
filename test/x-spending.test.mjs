@@ -467,10 +467,11 @@ test('X conversations require explicit confirmation, respect daily allowance, re
     if (url.pathname === '/2/tweets/search/recent') {
       return {
         data: [
-          { id: '9002', author_id: '999', conversation_id: '9001', text: 'Reply here', created_at: '2026-11-04T11:10:00Z', referenced_tweets: [{ type: 'replied_to', id: '9001' }] },
+          { id: '9002', author_id: '999', conversation_id: '9001', text: 'Reply here', created_at: '2026-11-04T11:10:00Z', referenced_tweets: [{ type: 'replied_to', id: '9001' }], attachments: { media_keys: ['3_1'] } },
         ],
         includes: {
           users: [{ id: '999', name: 'Replier', username: 'replier' }],
+          media: [{ media_key: '3_1', type: 'photo', url: 'https://pbs.twimg.com/media/reply.jpg' }],
         },
       };
     }
@@ -533,7 +534,7 @@ test('X conversations require explicit confirmation, respect daily allowance, re
   assert.equal((await call(`${threadPath}/watch`, { body: {} })).status, 409);
   assert.deepEqual(paid, []);
 
-  // Daily allowance below the $0.195 ceiling refuses without calling X.
+  // Daily allowance below the $0.455 ceiling refuses without calling X.
   service.xFeedConfigure({ ...xFeedSettings.parse({}), dailyBudgetCents: 10 });
   const lowBudget = await call(threadPath, { body: { confirm: true } });
   assert.equal(lowBudget.status, 200);
@@ -543,7 +544,7 @@ test('X conversations require explicit confirmation, respect daily allowance, re
   assert.equal(service.xFeed().budget.usedOrReservedCents, 0);
 
   // Raising daily allowance to $1.00 lets the confirmed load run, returns quoted + reply, and refunds unused reservation.
-  // 3 posts (target + quoted + 1 reply) * 5,000 + 3 users * 10,000 = 45,000 micros = 4.5 cents.
+  // 3 posts (target + quoted + 1 reply) * 5,000 + 3 users * 10,000 + 1 picture * 5,000 = 50,000 micros = 5 cents.
   service.xFeedConfigure({ ...xFeedSettings.parse({}), dailyBudgetCents: 100 });
   const loaded = await call(threadPath, { body: { confirm: true } });
   assert.equal(loaded.status, 200);
@@ -552,9 +553,10 @@ test('X conversations require explicit confirmation, respect daily allowance, re
   assert.equal(loaded.data.replies.length, 1);
   assert.equal(loaded.data.replies[0].post.text, 'Reply here');
   assert.deepEqual(paid, ['/2/tweets/9001', '/2/tweets/search/recent']);
-  assert.equal(service.xFeed().budget.usedOrReservedCents, 4.5);
+  assert.equal(service.xFeed().budget.usedOrReservedCents, 5);
 
-  // After the 30s cooldown, an outage retains the full 19.5 cent reservation conservatively while preserving loaded posts.
+  // After the 30s cooldown, an outage retains the full 45.5 cent reservation conservatively while preserving loaded posts:
+  // 13 posts, their authors, and up to four pictures each.
   now += 31_000;
   failX = true;
   const outage = await call(threadPath, { body: { confirm: true } });
@@ -562,5 +564,5 @@ test('X conversations require explicit confirmation, respect daily allowance, re
   assert.equal(outage.data.status, 'loaded');
   assert.equal(outage.data.quoted.post.text, 'Original quoted post');
   assert.match(outage.data.error, /didn't return this conversation/);
-  assert.equal(service.xFeed().budget.usedOrReservedCents, 24);
+  assert.equal(service.xFeed().budget.usedOrReservedCents, 50.5);
 });

@@ -70,7 +70,9 @@ await build({
   entryPoints: [join(repo, 'src/adapters/web.ts')], outfile: main, bundle: true,
   platform: 'node', target: `node${NODE_VERSION.split('.')[0]}`, format: 'cjs', logLevel: 'warning',
   // Only reached outside a packaged executable, where this file path is meaningful.
-  define: { 'import.meta.url': '"file:///fn-internet-server.cjs"', __FEED_WORKER_SOURCE__: JSON.stringify(feedWorker.outputFiles[0].text) },
+  define: { 'import.meta.url': '"file:///fn-internet-server.cjs"', __FEED_WORKER_SOURCE__: JSON.stringify(feedWorker.outputFiles[0].text),
+    // The app says its version when it starts this. A server that runs by itself has to know its own.
+    __SERVER_VERSION__: JSON.stringify(JSON.parse(readFileSync(join(repo, 'package.json'), 'utf8')).version) },
 });
 
 const outputDirectory = join(repo, 'src-tauri', 'binaries');

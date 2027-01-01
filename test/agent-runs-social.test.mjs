@@ -366,7 +366,7 @@ test('a card asks for the act by name: a person is quieted, anything else is pau
     [{ theme: 'dark' }, 'Switch to dark'],
     [{ theme: 'system' }, 'Follow the system appearance'],
     [{ textSize: 125 }, 'Change the text size'],
-    [{ keepRunning: false }, 'Stop running in the background'],
+    [{ keepRunning: false }, 'Quit when the window closes'],
     [{ refreshEnabled: false }, 'Turn scheduled work off'],
     [{ theme: 'dark', textSize: 125 }, 'Change how the app runs'],
   ]) assert.equal((await cardFor('app_settings', args)).title, title);

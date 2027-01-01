@@ -452,7 +452,10 @@ a.post-card:hover { background: var(--hover) }
 .post-quote-text { display: -webkit-box; overflow: hidden; font-size: 12.5px; line-height: 1.4; overflow-wrap: anywhere; white-space: pre-line; -webkit-box-orient: vertical; -webkit-line-clamp: 4 }
 .post-quote-text.is-full { display: block; font-size: 15px; line-height: 1.45; -webkit-line-clamp: unset; user-select: text; -webkit-user-select: text }
 .post-quote-open { color: var(--text-2); font-size: 12px }
-.post-quote-only { display: flex; align-items: center; gap: 6px; color: var(--text-2); font-size: 12px; text-decoration: none }
+.post-quote-note { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 2px; color: var(--text-3); font-size: 12px; line-height: 1.4; text-decoration: none }
+.post-quote-note svg { flex: none }
+.post-quote-note-open { color: var(--accent) }
+a.post-quote-note:hover .post-quote-note-open { text-decoration: underline }
 .post-counts { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 3px; color: var(--text-3); font-size: 11px }
 .post-counts > span { display: inline-flex; align-items: center; gap: 4px }
 .post-reveal { margin-bottom: 14px }
@@ -1147,9 +1150,30 @@ body:has(.excerpt-sheet[open], .device-sheet[open], .sheet-backdrop) .browser-st
 .form-row.is-stacked .form-value { justify-content: stretch; margin: 0; color: var(--text); text-align: left }
 .form-row.is-stacked .form-value > * { flex: 1; min-width: 0 }
 .form-row.is-stacked .form-value input:not([type="checkbox"]) { width: 100%; text-align: left }
+/* The top of Server & About: what the server is doing, with its buttons beside it. */
+.server-head { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 10px 14px; padding-block: 14px }
+.server-head > .btn-row { margin-top: 4px }
+.server-head-icon { display: grid; flex: none; place-items: center; width: 36px; height: 36px; border-radius: 10px; background: var(--btn); color: var(--text) }
+.server-head .form-label { flex: 1 1 200px }
+.server-head-name { font-size: 14px; font-weight: 600 }
+.server-head-line { display: inline-flex; align-items: baseline; gap: 7px }
+.server-head-line .form-dot.is-on { background: var(--ok) }
+.server-head-line .form-dot.is-problem { background: var(--error) }
+.form-group > .keep-warning .proposal-stop-actions { margin-top: 4px }
+/* The ⓘ after a row's line, and what it opens. */
+.form-more { display: inline-grid; place-items: center; width: 17px; height: 17px; margin: -2px 0 0 3px; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--text-3); vertical-align: middle; cursor: default }
+.form-more:hover, .form-more[aria-expanded="true"] { color: var(--text) }
+.form-more:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px }
+.form-line { display: block; min-width: 0 }
+.form-more-text { margin-top: 2px }
+.form-more-text[hidden] { display: none }
 .form-status { display: flex; align-items: baseline; gap: 9px }
 .form-status .form-label { font-size: 13.5px; font-weight: 550 }
 .form-status .form-label .hint { font-weight: 400 }
+.server-run { display: inline-flex; align-items: center; gap: 7px; color: var(--text); font-size: 12.5px; font-weight: 550; white-space: nowrap }
+.server-run::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--text-3) }
+.server-run.is-on::before, .server-run.is-back::before { background: var(--ok) }
+.server-run.is-stops::before { background: var(--warn) }
 .form-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--text-3); transform: translateY(-1px) }
 .form-status.is-on .form-dot { background: var(--ok) }
 .form-status.is-problem .form-dot { background: var(--error) }
@@ -1374,6 +1398,9 @@ html[data-platform="mac"] .settings-backdrop { padding-top: 40px }
 .settings-nav-icon { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 18px; color: var(--text-2) }
 .settings-nav-item.is-active .settings-nav-icon { color: var(--text) }
 .settings-nav-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+/* What the server is doing, under its name in the list, as Rex shows its own. */
+.settings-nav-item:has(.settings-nav-sub) { height: auto; min-height: 32px; padding-block: 5px }
+.settings-nav-sub { display: block; overflow: hidden; color: var(--text-2); font-size: 11.5px; font-weight: 400; text-overflow: ellipsis }
 .settings-nav-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--text-3) }
 .settings-nav-dot.is-on { background: var(--ok) }
 .settings-nav-dot.is-problem { background: var(--error) }
@@ -1545,6 +1572,10 @@ textarea.wiz-field { height: 78px; padding: 10px 12px; resize: none; line-height
 .wiz-card code { padding: 2px 6px; border-radius: 6px; background: var(--sunk); font: 13px var(--mono); color: var(--text) }
 ol.wiz-plain { display: grid; gap: 8px; margin: 0; padding-left: 20px; color: var(--text) }
 .wiz-helper-thread { max-height: 360px; overflow-y: auto }
+/* Settings' own grouped rows, inside setup. */
+.wiz-server { width: 100%; text-align: left }
+.wiz-server .form-group { border: 1px solid var(--line) }
+.wiz-server .form-section + .form-section { margin-top: 18px }
 
 /* Getting your first posts */
 .wiz-progress-wrap { display: grid; gap: 7px; width: min(100%, 480px) }

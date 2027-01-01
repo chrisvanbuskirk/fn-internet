@@ -47,10 +47,11 @@ interface SearchText {
  */
 export type SettingControl =
   | 'theme' | 'color-theme' | 'font' | 'text-size' | 'reading-mode' | 'read-aloud' | 'startup'
-  | 'scheduled-work' | 'podcast-downloads' | 'podcast-storage' | 'podcast-playback';
+  | 'scheduled-work' | 'podcast-downloads' | 'podcast-storage' | 'podcast-playback'
+  | 'background-server' | 'server' | 'version';
 
 /** Every control, in the order the contract lists them. */
-export const SETTING_CONTROLS: readonly SettingControl[] = ['theme', 'color-theme', 'font', 'text-size', 'reading-mode', 'read-aloud', 'startup', 'scheduled-work', 'podcast-downloads', 'podcast-storage', 'podcast-playback'];
+export const SETTING_CONTROLS: readonly SettingControl[] = ['theme', 'color-theme', 'font', 'text-size', 'reading-mode', 'read-aloud', 'startup', 'scheduled-work', 'podcast-downloads', 'podcast-storage', 'podcast-playback', 'background-server', 'server', 'version'];
 
 /** A setting on a Settings page, or one that's elsewhere in the app: `place` says where, and `hash` opens it. */
 export type SettingsSearchEntry = SearchText & {
@@ -83,73 +84,73 @@ export const SETTINGS_ITEMS: readonly SettingsNavItem[] = [
     id: 'general',
     group: 'app',
     label: 'General',
-    subtitle: 'Appearance, color themes, font, text size, reading mode, read aloud, voice input, and startup',
+    subtitle: 'How the app looks, reads aloud, hears you, and starts',
   },
   {
     id: 'home',
     group: 'app',
     label: 'Home',
-    subtitle: 'Themes, written pages, and the daily schedule',
+    subtitle: 'How Home looks, and when its design changes',
   },
   {
     id: 'podcasts',
     group: 'app',
     label: 'Podcasts',
-    subtitle: 'Downloads, playback, Whisper, and FFmpeg',
+    subtitle: 'What every show downloads, transcribes, and plays, unless it has its own choices',
   },
   {
     id: 'library',
     group: 'app',
     label: 'Refresh & Storage',
-    subtitle: 'Refresh hours, retention, folder, and backups',
+    subtitle: 'When sources refresh, how long items stay, and copies of your library',
   },
   {
     id: 'agent',
     group: 'agent-accounts',
     label: 'Agent',
-    subtitle: 'Agent CLIs, local models, web search, and sharing',
+    subtitle: 'Which agents can answer, what they may read, and when they ask first',
   },
   {
     id: 'providers',
     group: 'agent-accounts',
     label: 'API Providers',
-    subtitle: 'Keys for search, reading, speech, and models',
+    subtitle: 'Your own keys for web search, page reading, speech, and models',
   },
   {
     id: 'account-x',
     group: 'agent-accounts',
     label: 'X',
-    subtitle: 'Following feed, ranking, allowance, and agent',
+    subtitle: 'Posts from the people you follow on X, what they cost, and the agent on your account',
   },
   {
     id: 'account-youtube',
     group: 'agent-accounts',
     label: 'YouTube',
-    subtitle: 'Account sync, Takeout import, and channels',
+    subtitle: 'Bringing in the channels you subscribe to',
   },
   {
     id: 'account-bluesky',
     group: 'agent-accounts',
     label: 'Bluesky',
-    subtitle: 'Profile follows, starter packs, and posting',
+    subtitle: 'Bringing in who you follow, and the agent on your account',
   },
   {
     id: 'account-mastodon',
     group: 'agent-accounts',
     label: 'Mastodon',
-    subtitle: 'Server, access token, follows, and posting',
+    subtitle: 'Your server, who you follow, and the agent on your account',
   },
   {
     id: 'devices',
     group: 'system',
     label: 'Remote Access & Devices',
-    subtitle: 'Tailscale Serve, QR pairing, and phones',
+    subtitle: 'Reaching your library from your phone and your other devices',
   },
   {
     id: 'server',
     group: 'system',
     label: 'Server & About',
-    subtitle: 'Saved keys, port, log, version, and updates',
+    subtitle: 'The part of fn internet that collects, keeps your library, and answers your phones',
   },
 ];
 
@@ -165,7 +166,7 @@ export const SETTINGS_ENTRIES: readonly SettingsSearchEntry[] = [
   { id: 'voice-input', section: 'general', label: 'Voice input', description: 'The mic beside a message box: which Whisper model turns what you say into text on this computer, and in which language', keywords: ['voice input', 'voice', 'mic', 'microphone', 'dictation', 'dictate', 'speak', 'talk', 'speech to text', 'speech recognition', 'whisper', 'whisper model', 'model', 'language', 'push to talk', 'hold to talk'], anchor: 'settings-voice-input' },
   { id: 'cloud-voices', section: 'general', label: 'Cloud voices', description: 'Voices and models for non-default OpenAI and ElevenLabs read aloud', keywords: ['cloud', 'cloud voices', 'openai', 'elevenlabs', 'voice', 'voices', 'read aloud', 'audio', 'briefing', 'notes'], anchor: 'settings-cloud-voices' },
   { id: 'startup', section: 'general', label: 'Open at login & Keep running', description: 'Starting in the background, and what closing the window does', keywords: ['open at login', 'autostart', 'auto start', 'startup', 'launch', 'login', 'keep running', 'keep running when the window closes', 'when', 'window', 'closes', 'close window', 'background', 'tray', 'menu bar', 'quit', 'exit'], anchor: 'settings-general', control: 'startup' },
-  { id: 'setup-guide', section: 'general', label: 'Setup guide', description: 'Walk through sections, imports, accounts, and an agent again', keywords: ['setup', 'set up', 'onboarding', 'guide', 'first run', 'wizard', 'takeout', 'sections'], anchor: 'settings-setup' },
+  { id: 'setup-guide', section: 'general', label: 'Setup guide', description: 'Walk through sections, imports, accounts, an agent, and the server again', keywords: ['setup', 'set up', 'onboarding', 'guide', 'first run', 'wizard', 'takeout', 'sections'], anchor: 'settings-setup' },
 
   // Home
   { id: 'home-themes', section: 'home', label: 'Home themes', description: 'Choose or remix a starter Home design', keywords: ['home', 'theme', 'themes', 'layout', 'newspaper', 'broadsheet', 'editorial', 'cards', 'starter', 'page', 'remix'], anchor: 'settings-home-themes' },
@@ -229,8 +230,9 @@ export const SETTINGS_ENTRIES: readonly SettingsSearchEntry[] = [
 
   // Server & About
   { id: 'saved-keys', section: 'server', label: 'Saved keys & Keychain', description: 'Whether keys are encrypted, and how to encrypt them', keywords: ['keys', 'keychain', 'os store', 'credential store', 'credentials', 'encrypt', 'encrypted', 'not encrypted', 'encryption', 'plain files', 'private files', 'security', 'locked'], anchor: 'settings-keys' },
-  { id: 'server', section: 'server', label: 'Local server, port & logs', description: 'Whether it is running, its port and address, restart, log, and API contract', keywords: ['server', 'port', 'change port', 'uptime', 'restart', 'log', 'logs', 'show log', 'diagnostics', 'api', 'api address', 'api contract', 'openapi', 'http', 'localhost'], anchor: 'settings-server' },
-  { id: 'version', section: 'server', label: 'Version & signed updates', description: 'Check for updates, read release notes, and see privacy and terms', keywords: ['about', 'version', 'update', 'updates', 'auto update', 'automatic updates', 'check for updates', 'install', 'release', 'release notes', 'signing key', 'privacy', 'terms', 'legal', 'license'], anchor: 'settings-about' },
+  { id: 'background-server', section: 'server', label: 'Keep the server running after you quit', description: 'On a Mac, keep collecting and answering your phones after fn internet quits, and start the server at login. Also where to stop it', keywords: ['background', 'background server', 'run in the background', 'keep running', 'always on', 'after quitting', 'quit', 'when i quit', 'closed', 'app closed', 'login', 'login items', 'start at login', 'launch agent', 'daemon', 'service', 'stop the server', 'stop server', 'start server', 'phone', 'phones', 'collect'], anchor: 'settings-background', control: 'background-server' },
+  { id: 'server', section: 'server', label: 'Local server, port & logs', description: 'Whether it is running, its port and address, restart, log, and API contract', keywords: ['server', 'port', 'change port', 'uptime', 'restart', 'log', 'logs', 'show log', 'diagnostics', 'api', 'api address', 'api contract', 'openapi', 'http', 'localhost'], anchor: 'settings-server', control: 'server' },
+  { id: 'version', section: 'server', label: 'Version & signed updates', description: 'Check for updates, read release notes, and see privacy and terms', keywords: ['about', 'version', 'update', 'updates', 'auto update', 'automatic updates', 'check for updates', 'install', 'release', 'release notes', 'signing key', 'privacy', 'terms', 'legal', 'license'], anchor: 'settings-about', control: 'version' },
 
   // Elsewhere in the app
   { id: 'source-rules', place: 'On each source', hash: 'connections/connected', label: 'Refresh, keep, or pause one source', description: 'A source can have its own hours and keep rule. Type its name here, or pick it in Connections', keywords: ['pause', 'resume', 'stop', 'own schedule', 'own hours', 'refresh', 'schedule', 'keep', 'remove source', 'remove', 'unsubscribe', 'unfollow'] },

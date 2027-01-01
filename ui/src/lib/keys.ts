@@ -23,21 +23,28 @@ export function moveKeysCommand(keys: KeysStatus, dataDir: string | null): strin
   return `'/Applications/fn internet.app/Contents/MacOS/fn-internet-server' --migrate-credentials --confirm --data-dir '${dataDir.replaceAll("'", "'\\''")}'`;
 }
 
-/** The Settings row. Every state has one, because this is where a person looks to find out. */
-export function keysRow(keys: KeysStatus, running?: 'packaged' | 'development'): { tag: string; on: boolean; detail: string } {
+/**
+ * The Settings row. Every state has one, because this is where a person looks to find out. `line` is what the row says,
+ * in a sentence, and `detail` is all of it, behind the row's ⓘ when it says more than the line. A line never hides that
+ * nothing is lost, or that nothing should be deleted.
+ */
+export function keysRow(keys: KeysStatus, running?: 'packaged' | 'development'): { tag: string; on: boolean; line: string; detail: string } {
   const store = storeName(keys);
+  const row = (tag: string, on: boolean, detail: string, line = detail) => ({ tag, on, line, detail });
   switch (keys.state) {
-    case 'none': return { tag: 'Nothing saved', on: false, detail: `Keys you save are encrypted, and the key that opens them goes in ${store}, not the library folder.` };
-    case 'no-store': return { tag: "Can't encrypt", on: false, detail: "This computer has no credential store that fn internet can use, so that wasn't saved. You can keep keys in plain files instead." };
+    case 'none': return row('Nothing saved', false, `Keys you save are encrypted, and the key that opens them goes in ${store}, not the library folder.`, 'Keys you save are encrypted.');
+    case 'no-store': return row("Can't encrypt", false, "This computer has no credential store that fn internet can use, so that wasn't saved. You can keep keys in plain files instead.", 'This computer has no credential store that fn internet can use.');
     case 'encrypted':
-    case 'unchecked': return { tag: 'Encrypted', on: true, detail: `Your keys are encrypted, and the key that opens them is in ${store}, not the library folder.` };
-    case 'waiting': return { tag: 'Waiting for approval', on: false, detail: `Approve the prompt from ${store} if there is one. Saved keys work as soon as it answers.` };
-    case 'locked': return { tag: 'Locked', on: false, detail: `${opening(store)} is locked or refused, so saved keys can't be used. Nothing is lost. Unlock it or approve its prompt, and this picks up by itself, though it can take up to an hour to ask again.` };
-    case 'missing': return { tag: 'Key missing', on: false, detail: `The key that opens your saved keys isn't in ${store}. Don't delete anything yet. If it's really gone, the operations guide says how to start again, and every key can be issued again by its provider.` };
-    case 'plain': return { tag: 'Not encrypted', on: false, detail: running === 'development' ? DEVELOPMENT_PLAIN : `Your keys are in private files in the library folder, and are not encrypted at rest. Other standard accounts on this computer can't open them. An administrator, a program running as you, or a backup of this folder can. ${running === 'packaged' ? `A library from before keys were encrypted stays this way until you move them into ${store}.` : 'The operations guide says how to move them.'}` };
-    case 'moving': return { tag: 'Moving', on: false, detail: 'Moving your keys into encrypted files stopped part way, and every key still reads. Restarting the server finishes it. If this stays, the operations guide says what to do.' };
-    case 'going-back': return { tag: 'Going back', on: false, detail: 'Going back to plain files stopped part way. Every key still reads, but nothing can be saved, and accounts due a refresh wait. Run credentials decrypt-to-files again to finish it.' };
-    case 'unreadable': return { tag: 'Settings unreadable', on: false, detail: 'credentials/storage.json in the library folder can\'t be read or isn\'t right. Nothing has been deleted, so don\'t delete anything. The operations guide says what to do.' };
+    case 'unchecked': return row('Encrypted', true, `Your keys are encrypted, and the key that opens them is in ${store}, not the library folder.`, `The key that opens them is in ${store}.`);
+    case 'waiting': return row('Waiting for approval', false, `Approve the prompt from ${store} if there is one. Saved keys work as soon as it answers.`);
+    case 'locked': return row('Locked', false, `${opening(store)} is locked or refused, so saved keys can't be used. Nothing is lost. Unlock it or approve its prompt, and this picks up by itself, though it can take up to an hour to ask again.`, `${opening(store)} is locked or refused. Nothing is lost.`);
+    case 'missing': return row('Key missing', false, `The key that opens your saved keys isn't in ${store}. Don't delete anything yet. If it's really gone, the operations guide says how to start again, and every key can be issued again by its provider.`, `The key that opens them isn't in ${store}. Don't delete anything yet.`);
+    case 'plain': return running === 'development'
+      ? row('Not encrypted', false, DEVELOPMENT_PLAIN, 'A development run keeps keys in private files, not encrypted.')
+      : row('Not encrypted', false, `Your keys are in private files in the library folder, and are not encrypted at rest. Other standard accounts on this computer can't open them. An administrator, a program running as you, or a backup of this folder can. ${running === 'packaged' ? `A library from before keys were encrypted stays this way until you move them into ${store}.` : 'The operations guide says how to move them.'}`, 'Your keys are in private files in the library folder, not encrypted.');
+    case 'moving': return row('Moving', false, 'Moving your keys into encrypted files stopped part way, and every key still reads. Restarting the server finishes it. If this stays, the operations guide says what to do.', 'Moving them stopped part way. Every key still reads.');
+    case 'going-back': return row('Going back', false, 'Going back to plain files stopped part way. Every key still reads, but nothing can be saved, and accounts due a refresh wait. Run credentials decrypt-to-files again to finish it.', 'Going back to plain files stopped part way. Every key still reads.');
+    case 'unreadable': return row('Settings unreadable', false, 'credentials/storage.json in the library folder can\'t be read or isn\'t right. Nothing has been deleted, so don\'t delete anything. The operations guide says what to do.', "The library's key settings can't be read. Don't delete anything.");
   }
 }
 

@@ -19,7 +19,7 @@ export function WizardIcon({
   name,
   size = 20,
 }: {
-  name: 'globe' | 'mic' | 'play' | 'people' | 'spark' | 'check' | 'plus' | 'back' | 'file';
+  name: 'globe' | 'mic' | 'play' | 'people' | 'spark' | 'check' | 'plus' | 'back' | 'file' | 'server';
   size?: number;
 }) {
   return (
@@ -59,6 +59,11 @@ export function WizardIcon({
       {name === 'check' && <path d="M5 12.5l4.5 4.5L19 7.5" />}
       {name === 'plus' && <path d="M12 5v14M5 12h14" />}
       {name === 'back' && <path d="M15 5l-7 7 7 7" />}
+      {name === 'server' && <>
+        <rect x="3.5" y="4" width="17" height="7" rx="2.5" />
+        <rect x="3.5" y="13" width="17" height="7" rx="2.5" />
+        <path d="M7.5 7.5h.01M7.5 16.5h.01M11.5 7.5h5M11.5 16.5h5" />
+      </>}
       {name === 'file' && <>
         <path d="M7 3h7l5 5v13H7z" />
         <path d="M14 3v5h5" />

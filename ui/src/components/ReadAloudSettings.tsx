@@ -18,7 +18,8 @@ function CloudSpeechConfirmControl() {
     <Switch
       icon={ShieldCheck}
       label="Skip cloud audio confirmations"
-      hint="Off by default. When on, clicking Listen or generating note audio with OpenAI Realtime or ElevenLabs starts immediately without a cost prompt. Agent tool requests still ask first."
+      hint="Listen starts at once with OpenAI or ElevenLabs, without showing what the clip can cost first."
+      more="Off until you turn it on. It covers your own clicks, for an article or a note's audio. Anything the agent asks for still asks first."
       checked={settings.skipConfirmation}
       disabled={saving}
       onChange={next => {
@@ -273,7 +274,7 @@ export function ReadAloudSettings({ inChat = false }: { inChat?: boolean } = {})
       title={inChat ? undefined : 'Read aloud'}
       footer={inChat
         ? 'System voices are free and run on this computer. OpenAI and ElevenLabs use your API key, and show the most a clip can cost before each one, unless you skipped that in Settings. Choosing one here spends nothing.'
-        : 'System voices are free and run on this computer. OpenAI and ElevenLabs use your API key, and show the character count and the most a clip can cost before each one, unless you skip that for your own clicks. Their voices read notes’ audio briefings too.'}
+        : 'System voices are free and run on this computer. OpenAI and ElevenLabs use your own key, and say what a clip can cost before it plays. Their voices read notes’ audio too.'}
     >
       <Row
         label="Default service"

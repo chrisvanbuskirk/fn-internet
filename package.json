@@ -1,6 +1,6 @@
 {
   "name": "@chrisvanbuskirk/fn-internet",
-  "version": "0.4.0-beta.8",
+  "version": "0.4.0-beta.9",
   "license": "MIT",
   "private": true,
   "description": "A private home for your people and places: a desktop app with a built-in server for your tailnet.",
@@ -30,7 +30,7 @@
     "api:compat": "node scripts/check-compatibility.mjs",
     "conformance": "node scripts/conformance.mjs",
     "tauri": "tauri",
-    "desktop:dev": "npm run sidecar && tauri dev",
+    "desktop:dev": "npm run sidecar && tauri dev --config src-tauri/tauri.dev.conf.json",
     "desktop:build": "npm run sidecar && tauri build",
     "desktop:signed": "node scripts/build-signed-mac.mjs"
   },

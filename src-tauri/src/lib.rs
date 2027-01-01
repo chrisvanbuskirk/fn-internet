@@ -1,8 +1,10 @@
+mod background;
 mod browser;
 mod discovery;
 mod home_watch;
 mod server;
 mod podcast_clip;
+mod service;
 mod settings;
 mod speech;
 pub mod stage;
@@ -21,8 +23,8 @@ use std::sync::Mutex;
 use tailscale::{EnableResult, TailscaleStatus};
 use tauri::image::Image;
 #[cfg(target_os = "macos")]
-use tauri::menu::{Menu, MenuItemKind};
-use tauri::menu::{MenuBuilder, MenuItem, MenuItemBuilder};
+use tauri::menu::MenuItemKind;
+use tauri::menu::{Menu, MenuBuilder, MenuItem, MenuItemBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Listener, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent, Wry};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
@@ -94,6 +96,13 @@ fn make_main_window(app: &AppHandle, page: Option<&str>) -> tauri::Result<()> {
         // The microphone, camera, and location are refused to the window and anything in it, with no prompt. Voice input
         // records in the shell, and the window only gets the words back.
         .on_permission_request(|_webview, _kind| tauri::webview::PermissionResponse::Deny)
+        // A page that reloads or goes elsewhere can't stop what it started, so a recording it left on stops here, and the
+        // microphone doesn't stay open with nothing to show it.
+        .on_page_load(|_window, payload| {
+            if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+                voice::cancel_all();
+            }
+        })
         .build()?;
     Ok(())
 }
@@ -283,6 +292,53 @@ async fn restart_server(app: AppHandle) -> Result<(), String> {
     })
     .await
     .map_err(|_| "Could not restart the server.".to_string())
+}
+
+/// The server as a background service, which the system starts and keeps running without this app.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BackgroundServer {
+    state: service::Service,
+    /// Whether it's the one this window is using. It can be on without that, when it couldn't start.
+    in_use: bool,
+}
+
+impl BackgroundServer {
+    fn now(server: &ServerManager) -> Self {
+        Self { state: server.service(), in_use: server.runs_by_itself() }
+    }
+}
+
+#[tauri::command]
+async fn background_server(app: AppHandle) -> Result<BackgroundServer, String> {
+    tauri::async_runtime::spawn_blocking(move || BackgroundServer::now(&server::from_app(&app)))
+        .await
+        .map_err(|_| "Could not read whether the server runs in the background.".to_string())
+}
+
+#[tauri::command]
+async fn set_background_server(app: AppHandle, enabled: bool) -> Result<BackgroundServer, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let _edit = state.settings_edit.lock().unwrap();
+        state.server.set_service(&state.current(), enabled)?;
+        Ok(BackgroundServer::now(&state.server))
+    })
+    .await
+    .map_err(|_| "Could not change whether the server runs in the background.".to_string())?
+}
+
+/// Where the person allows the background server, once they've turned it off there.
+#[tauri::command]
+fn open_login_items() {
+    service::open_approval();
+}
+
+#[tauri::command]
+async fn stop_server(app: AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || server::from_app(&app).stop_and_say())
+        .await
+        .map_err(|_| "Could not stop the server.".to_string())
 }
 
 #[tauri::command]
@@ -527,15 +583,40 @@ fn tray_label(status: &ServerStatus) -> String {
     }
 }
 
-struct SignInMenu(MenuItem<Wry>);
+struct TrayMenu {
+    menu: Menu<Wry>,
+    review: MenuItem<Wry>,
+    /// Below this one goes `power`, while there's something for it to do.
+    status: MenuItem<Wry>,
+    power: MenuItem<Wry>,
+    power_shown: AtomicBool,
+}
 
-fn sync_sign_in_menu(app: &AppHandle) {
+/// What the tray offers to do with the server. Quit already stops one the app started, so stopping is for the one that
+/// goes on after that.
+fn power_label(server: &ServerManager) -> Option<&'static str> {
+    if server.rests() { Some("Start Server") } else { server.runs_by_itself().then_some("Stop Server") }
+}
+
+fn sync_tray_menu(app: &AppHandle) {
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
-        let Some(menu) = handle.try_state::<SignInMenu>() else { return };
+        let Some(tray) = handle.try_state::<TrayMenu>() else { return };
         // Read the latest state on the UI thread, including if the server restarted before this ran.
-        let waiting = server::from_app(&handle).sign_in_waiting();
-        let _ = menu.0.set_enabled(waiting);
+        let server = server::from_app(&handle);
+        let label = power_label(&server);
+        if let Some(label) = label {
+            let _ = tray.power.set_text(label);
+        }
+        if tray.power_shown.swap(label.is_some(), Ordering::SeqCst) != label.is_some() {
+            let below = tray.menu.items().ok().and_then(|items| items.iter().position(|item| item.id() == tray.status.id()));
+            let _ = match (label, below) {
+                (Some(_), Some(at)) => tray.menu.insert(&tray.power, at + 1),
+                _ => tray.menu.remove(&tray.power),
+            };
+        }
+        let waiting = server.sign_in_waiting();
+        let _ = tray.review.set_enabled(waiting);
         #[cfg(target_os = "macos")]
         if let Some(tray) = handle.tray_by_id("main") {
             let _ = tray.set_title(waiting.then_some("Sign-in"));
@@ -582,6 +663,7 @@ fn install_app_menu(app: &AppHandle) -> tauri::Result<()> {
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let status_item: MenuItem<Wry> = MenuItemBuilder::with_id("status", tray_label(&server::from_app(app).status())).enabled(false).build(app)?;
     let review = MenuItemBuilder::with_id("review-sign-in", "Review Device Sign-in…").enabled(false).build(app)?;
+    let power = MenuItemBuilder::with_id("server-power", "Stop Server").build(app)?;
     let mut menu = MenuBuilder::new(app).item(&review).text("open", "Open fn internet");
     if stage::FRAME_CHECKED_HERE {
         menu = menu.text("without-home", "Open without Home");
@@ -618,6 +700,14 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
                 let _ = app.emit_to(tauri::EventTarget::webview("main"), "tray-refresh", ());
             }
             "check-updates" => trigger_update_check(app),
+            "server-power" => {
+                let app = app.clone();
+                // Either can take a few seconds, and this is the UI thread.
+                std::thread::spawn(move || {
+                    let state = app.state::<AppState>();
+                    if state.server.runs_by_itself() { state.server.stop_and_say() } else { state.server.restart(&state.current()) }
+                });
+            }
             "quit" => app.exit(0),
             _ => {}
         })
@@ -627,8 +717,8 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
             }
         })
         .build(app)?;
-    app.manage(SignInMenu(review));
-    sync_sign_in_menu(app);
+    app.manage(TrayMenu { menu, review, status: status_item.clone(), power, power_shown: AtomicBool::new(false) });
+    sync_tray_menu(app);
     app.listen("server-status", move |event| {
         if let Ok(status) = serde_json::from_str::<ServerStatus>(event.payload()) {
             let _ = status_item.set_text(tray_label(&status));
@@ -650,6 +740,10 @@ fn overrides_from_environment() -> Overrides {
 }
 
 pub fn run() {
+    #[cfg(target_os = "macos")]
+    if let Some(code) = service::command(&std::env::args().skip(1).collect::<Vec<_>>()) {
+        std::process::exit(code);
+    }
     let background = std::env::args().any(|argument| argument == BACKGROUND_ARG);
     let app = tauri::Builder::default()
         // Registered first: a second launch must focus this app before anything else starts.
@@ -672,7 +766,11 @@ pub fn run() {
             let settings = overrides.effective(&saved);
             let data_dir = std::env::var_os("FN_INTERNET_DATA_DIR").map(PathBuf::from).or(development);
             let binary = server::bundled_binary()?;
-            let server = ServerManager::new(handle.clone(), ServerPaths { binary, data_dir, log, no_automatic_backups: overrides.no_refresh }, &settings);
+            let as_saved = overrides == Overrides::default();
+            let socket = as_saved.then(|| config_dir.join("server.sock"));
+            // The system starts it with nothing but the saved settings, so it's not for a launch that was told anything else.
+            let service = as_saved && data_dir.is_none() && service::available(&app.config().identifier);
+            let server = ServerManager::new(handle.clone(), ServerPaths { binary, data_dir, log, no_automatic_backups: overrides.no_refresh, socket, service }, &settings);
             server.start(&settings);
             app.manage(Pane::default());
             let app_version = app.package_info().version.to_string();
@@ -702,7 +800,8 @@ pub fn run() {
                     let state = discovery_app.state::<AppState>();
                     let settings = state.current();
                     if let Some(ref origin) = settings.tailscale_origin {
-                        if state.server.status().state == "running" {
+                        // One that runs by itself tells the phones itself, and goes on once this app has quit.
+                        if state.server.status().state == "running" && !state.server.runs_by_itself() {
                             if let Some(announcement) = tailscale::discovery_snapshot(origin, settings.tailnet_port, settings.port) {
                                 // Sharing or the server may have been stopped while Tailscale answered.
                                 if state.current() == settings && state.server.status().state == "running" {
@@ -758,6 +857,10 @@ pub fn run() {
             export_podcast_clip,
             server_status,
             restart_server,
+            stop_server,
+            background_server,
+            set_background_server,
+            open_login_items,
             get_settings,
             update_settings,
             tailscale_status,
@@ -800,7 +903,7 @@ pub fn run() {
             let _ = speech::stop(app);
             voice::cancel_all();
             if let Some(state) = app.try_state::<AppState>() {
-                state.server.stop();
+                state.server.quit();
             }
         }
         #[cfg(target_os = "macos")]

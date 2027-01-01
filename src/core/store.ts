@@ -18,7 +18,7 @@ import { citationParts } from './citations.js';
 import { libraryFault, RefusedError } from './failures.js';
 import { BLOGROLL_EXCLUDED_HOSTS, extractItemLinks, normalizeLink } from './links.js';
 import { postDetails, postWords, type PostDetails } from './posts.js';
-import { xFeedSettings, xFeedSettingsRevision, budgetDay, hidesWords, POST_COST_MICROS, type XFeedSettings, X_COOLDOWN_MS } from './x-feed.js';
+import { xFeedSettings, xFeedSettingsRevision, budgetDay, hidesWords, MEDIA_COST_MICROS, POST_COST_MICROS, type XFeedSettings, X_COOLDOWN_MS, X_POST_MOST_MICROS } from './x-feed.js';
 import { DEFAULT_REFRESH_HOURS } from './schedule.js';
 import { youtubeImage } from '../connectors/images.js';
 import { itemPosition, listPosition } from './item-position.js';
@@ -708,7 +708,7 @@ export class LibraryInUse extends Error {}
 const RESTORE_LOCK_FILE = '.restore.lock';
 const STALE_RESTORE_LOCK_MS = 2 * 60 * 60_000;
 
-function pidAlive(pid: number): boolean {
+export function pidAlive(pid: number): boolean {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   try { process.kill(pid, 0); return true; }
   catch (error) { return error instanceof Error && 'code' in error && error.code === 'EPERM'; }
@@ -2125,6 +2125,12 @@ export class Store {
     });
   }
 
+  /** Records what X charged beyond a reservation. It's already spent, so it's counted whatever the allowance has left. */
+  chargeXSpend(accountId: string, days: string[], micros: number): void {
+    if (!Number.isSafeInteger(micros) || micros <= 0) return;
+    for (const day of days) this.db.prepare('INSERT INTO x_post_budget(account_id,day,used_micros) VALUES (?,?,?) ON CONFLICT(account_id,day) DO UPDATE SET used_micros=used_micros+excluded.used_micros').run(accountId, day, micros);
+  }
+
   /** Gives back what a read turned out not to need. A failure gives back nothing, because X may still have charged. */
   releaseXSpend(accountId: string, days: string[], micros: number): void {
     for (const day of days) this.db.prepare('UPDATE x_post_budget SET used_micros=MAX(0,used_micros-?) WHERE account_id=? AND day=?').run(micros, accountId, day);
@@ -2152,24 +2158,27 @@ export class Store {
         if (this.xLedgerUnverifiable(accountId, day)) return 0;
         const used = this.xUsedMicros(accountId, day);
         if (used === null) return 0;
-        return Math.max(0, Math.floor((state.settings.dailyBudgetCents * 10000 - used) / POST_COST_MICROS));
+        // Room for each post's pictures too, because X bills them and how many there are isn't known until it answers.
+        return Math.max(0, Math.floor((state.settings.dailyBudgetCents * 10000 - used) / X_POST_MOST_MICROS));
       }));
       const reason: 'paused' | 'no_people' | 'busy' | 'cooldown' | 'budget_exhausted' | 'stale' | null = !state.settings.enabled ? 'paused' : !this.xSources(accountId).some(source=>source.enabled) ? 'no_people' : state.leaseUntil && Date.parse(state.leaseUntil) > now ? 'busy'
         : !force && state.lastAttemptAt && now - Date.parse(state.lastAttemptAt) < X_COOLDOWN_MS ? 'cooldown' : available < 5 ? 'budget_exhausted' : null;
       const limit = Math.min(requested, 50, available);
       if (reason) return { reason, limit: 0, cursor: state.cursor, days, previousAttemptAt: state.lastAttemptAt };
-      for(const day of days)this.db.prepare(`INSERT INTO x_post_budget(account_id,day,used_micros) VALUES (?,?,?) ON CONFLICT(account_id,day) DO UPDATE SET used_micros=used_micros+excluded.used_micros`).run(accountId,day,limit*POST_COST_MICROS);
+      for(const day of days)this.db.prepare(`INSERT INTO x_post_budget(account_id,day,used_micros) VALUES (?,?,?) ON CONFLICT(account_id,day) DO UPDATE SET used_micros=used_micros+excluded.used_micros`).run(accountId,day,limit*X_POST_MOST_MICROS);
       this.db.prepare(`UPDATE x_feed_state SET lease_token=?,lease_until=?,last_attempt_at=? WHERE account_id=?`).run(token,new Date(now+120000).toISOString(),new Date(now).toISOString(),accountId);
       return { reason: null, limit, cursor: state.cursor, days, previousAttemptAt: state.lastAttemptAt };
     });
   }
 
-  commitXPosts(accountId: string, token: string, now: number, days: string[], reserved: number, returned: number, cursor: string | null, posts: { authorId: string; item: IncomingItem }[],
+  /** `pictures` is how many X included with the posts, which it bills each, so the reservation settles on what it charged. */
+  commitXPosts(accountId: string, token: string, now: number, days: string[], reserved: number, returned: number, pictures: number, cursor: string | null, posts: { authorId: string; item: IncomingItem }[],
       log: { run: CollectionRun; people: Source[]; filtered: ReadonlyMap<string, { excluded: number; outsideRetention: number }> }) {
     return this.atomically(() => {
       const lock = this.db.prepare('SELECT * FROM x_feed_state WHERE account_id=?').get(accountId);
       if (lock?.lease_token !== token || Date.parse(String(lock.lease_until)) <= now) throw new Error('X collection lease expired.');
       if (returned > reserved || returned < 0) throw new Error('X exceeded its reserved post allowance.');
+      if (!Number.isSafeInteger(pictures) || pictures < 0) throw new Error('X returned an invalid picture count.');
       const enabled = this.xFeedState(accountId).settings.enabled;
       const sources = this.db.prepare(`SELECT s.*, a.remote_id FROM sources s JOIN account_sources a ON a.source_id=s.id WHERE a.provider='x' AND a.account_id=? AND a.present=1 AND s.enabled=1`).all(accountId);
       const authors = new Map(sources.map(row=>[String(row.remote_id),sourceFromRow(row)]));
@@ -2214,7 +2223,9 @@ export class Store {
       }
       total.excluded += returned - accounted;
       this.collection.finish(log.run.id, '', returned ? 'checked' : 'empty', now, total);
-      for(const day of days)this.db.prepare('UPDATE x_post_budget SET used_micros=used_micros-? WHERE account_id=? AND day=?').run((reserved-returned)*POST_COST_MICROS,accountId,day);
+      // More pictures than four a post would be past the reservation. They're charged anyway, so they're counted anyway.
+      const charged = returned * POST_COST_MICROS + pictures * MEDIA_COST_MICROS;
+      for(const day of days)this.db.prepare('UPDATE x_post_budget SET used_micros=MAX(0,used_micros-?) WHERE account_id=? AND day=?').run(reserved*X_POST_MOST_MICROS-charged,accountId,day);
       this.db.prepare('UPDATE x_feed_state SET cursor=?,last_checked_at=?,last_error=NULL,lease_token=NULL,lease_until=NULL WHERE account_id=?').run(cursor,new Date(now).toISOString(),accountId);
       return total.inserted;
     });
@@ -2236,6 +2247,63 @@ export class Store {
   accountErrorsClear(provider: AccountSourceProvider, accountId: string): void {
     this.db.prepare('UPDATE account_reconciliation SET last_error = NULL WHERE provider = ? AND account_id = ?').run(provider, accountId);
     if (provider === 'x') this.db.prepare('UPDATE x_feed_state SET last_error = NULL WHERE account_id = ?').run(accountId);
+  }
+
+  /**
+   * X posts in the library that quote a post nobody has read yet, newest first, with the quoted post's ID. Posts whose
+   * quote X said it can't give are left out, so they're never asked for again.
+   */
+  xQuotesWanted(accountId: string, limit: number): { itemId: string; externalId: string; post: PostDetails; quotedId: string }[] {
+    const rows = this.db.prepare(`SELECT i.id, i.external_id, i.post FROM items i JOIN sources s ON s.id = i.source_id
+      WHERE s.connector_id = 'x' AND s.removed_at IS NULL AND s.id IN (SELECT source_id FROM account_sources WHERE provider = 'x' AND account_id = ?)
+        AND i.post IS NOT NULL AND json_valid(i.post) AND json_extract(i.post, '$.quotesUrl') IS NOT NULL
+        AND json_extract(i.post, '$.quote') IS NULL AND json_extract(i.post, '$.quoteUnavailable') IS NULL
+      ORDER BY COALESCE(i.published_at, i.fetched_at) DESC, i.id LIMIT ?`).all(accountId, Math.max(0, Math.min(limit, 1000)));
+    return rows.flatMap(row => {
+      const post = storedPost(row.post);
+      const quotedId = post?.quotesUrl ? /\/status(?:es)?\/([0-9]{1,19})(?:[/?#]|$)/.exec(post.quotesUrl)?.[1] : undefined;
+      return post && quotedId ? [{ itemId: String(row.id), externalId: String(row.external_id), post, quotedId }] : [];
+    });
+  }
+
+  /** Who the account follows on X, by X's ID, as People shows them, followed now or not. */
+  xPeopleByRemoteId(accountId: string): Map<string, { name: string; handle: string; avatar?: string }> {
+    const rows = this.db.prepare(`SELECT a.remote_id, s.* FROM account_sources a JOIN sources s ON s.id = a.source_id
+      WHERE a.provider = 'x' AND a.account_id = ? AND s.connector_id = 'x' AND s.removed_at IS NULL`).all(accountId);
+    const people = new Map<string, { name: string; handle: string; avatar?: string }>();
+    for (const row of rows) {
+      const source = sourceFromRow(row);
+      const handle = source.config.username;
+      if (typeof handle !== 'string' || !/^[A-Za-z0-9_]{1,15}$/.test(handle)) continue;
+      people.set(String(row.remote_id), { name: source.name.slice(0, 200) || handle, handle, ...(source.avatarUrl ? { avatar: source.avatarUrl } : {}) });
+    }
+    return people;
+  }
+
+  /**
+   * Puts what was read about posts' quotes into those posts, for every client, through the same check as anything a
+   * connector stores. A post that has its quote by now, or was removed, is left as it is.
+   */
+  postQuotesFill(updates: { itemId: string; post: PostDetails }[]): number {
+    return this.atomically(() => {
+      const current = this.db.prepare('SELECT url, comments_url, post FROM items WHERE id = ?');
+      const write = this.db.prepare('UPDATE items SET post = ?, post_words = ? WHERE id = ?');
+      const clearLinks = this.db.prepare('DELETE FROM item_links WHERE item_id = ?');
+      const addLink = this.db.prepare('INSERT OR IGNORE INTO item_links(item_id, canonical_url, host) VALUES (?, ?, ?)');
+      let written = 0;
+      for (const update of updates) {
+        const row = current.get(update.itemId);
+        const before = row ? storedPost(row.post) : undefined;
+        if (!row || !before || before.quote || before.quoteUnavailable) continue;
+        const parsed = postDetails.safeParse(update.post);
+        if (!parsed.success) continue;
+        write.run(JSON.stringify(parsed.data), postWords(parsed.data), update.itemId);
+        clearLinks.run(update.itemId);
+        for (const link of extractItemLinks({ url: String(row.url), commentsUrl: typeof row.comments_url === 'string' ? row.comments_url : null, post: parsed.data })) addLink.run(update.itemId, link.canonical, link.host);
+        written++;
+      }
+      return written;
+    });
   }
 
   xSources(accountId: string) { return this.db.prepare("SELECT * FROM sources WHERE connector_id='x' AND removed_at IS NULL AND id IN (SELECT source_id FROM account_sources WHERE provider='x' AND account_id=? AND present=1) ORDER BY name COLLATE NOCASE,id").all(accountId).map(sourceFromRow); }

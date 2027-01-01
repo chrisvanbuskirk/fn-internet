@@ -67,30 +67,25 @@ impl Announcement {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// `src/core/tailnet.ts` does this for a server that runs by itself, and reads the same file, so the two can't come apart.
     #[test]
     fn announces_only_to_reachable_client_overlay_addresses() {
-        let client = json!({"Self":{"DNSName":"studio.example.ts.net.","TailscaleIPs":["100.64.0.1"]}, "Peer":{
-            "phone":{"OS":"iOS","Online":true,"DNSName":"phone.example.ts.net.","TailscaleIPs":["192.168.1.3","100.64.0.5"]},
-            "laptop":{"OS":"macOS","Online":true,"DNSName":"book.example.ts.net.","TailscaleIPs":["100.64.0.6"]},
-            "pixel":{"OS":"android","Online":true,"DNSName":"pixel.example.ts.net.","TailscaleIPs":["100.64.0.8"]},
-            "offline":{"OS":"iOS","Online":false,"DNSName":"away.example.ts.net.","TailscaleIPs":["100.64.0.2"]},
-            "expired":{"OS":"macOS","Online":true,"Expired":true,"DNSName":"old.example.ts.net.","TailscaleIPs":["100.64.0.9"]},
-            "shared":{"OS":"android","Online":true,"ShareeNode":true,"DNSName":"guest.example.ts.net.","TailscaleIPs":["100.64.0.10"]},
-            "blocked":{"OS":"iOS","Online":true,"DNSName":"closed.example.ts.net.","ShieldsUp":true,"TailscaleIPs":["100.64.0.3"]},
-            "other":{"OS":"linux","Online":true,"DNSName":"server.example.ts.net.","TailscaleIPs":["100.64.0.4"]},
-            "windows":{"OS":"windows","Online":true,"DNSName":"pc.example.ts.net.","TailscaleIPs":["100.64.0.11"]},
-            "foreign":{"OS":"macOS","Online":true,"DNSName":"book.elsewhere.ts.net.","TailscaleIPs":["100.64.0.7"]},
-            "outside":{"OS":"iOS","Online":true,"DNSName":"phone.example.ts.net.","TailscaleIPs":["198.51.100.2"]}
-        }});
-        let ad = Announcement::from_peers("https://studio.example.ts.net:8444", &client).unwrap();
-        assert_eq!(
-            ad.peers,
-            vec![
-                "100.64.0.5".parse::<IpAddr>().unwrap(),
-                "100.64.0.6".parse::<IpAddr>().unwrap(),
-                "100.64.0.8".parse::<IpAddr>().unwrap(),
-            ]
-        );
-        assert_eq!(ad.payload, "fn-internet/1 https://studio.example.ts.net:8444");
+        let fixture: Value = serde_json::from_str(include_str!("../../test/fixtures/tailnet-announcements.json")).unwrap();
+        for case in fixture["cases"].as_array().unwrap() {
+            let mut client = fixture["status"].clone();
+            for (key, value) in case["status"].as_object().unwrap() {
+                client[key] = value.clone();
+            }
+            let origin = case["origin"].as_str().unwrap();
+            let port = url::Url::parse(origin).unwrap().port_or_known_default().unwrap();
+            let local_port = fixture["localPort"].as_u64().unwrap() as u16;
+            let found = crate::tailscale::announcement(origin, port, local_port, &client, &case["serve"]);
+            let peers = found.as_ref().map(|ad| ad.peers.iter().map(IpAddr::to_string).collect::<Vec<_>>());
+            assert_eq!(json!(peers), case["peers"], "{}", case["name"]);
+            if let Some(ad) = found {
+                assert_eq!(ad.payload, format!("fn-internet/1 {origin}"));
+            }
+        }
     }
 }

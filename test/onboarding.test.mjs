@@ -58,6 +58,9 @@ test('pending onboarding stays hidden when sources or saved items already exist'
   assert.equal(started.state.status, 'in_progress');
   assert.equal(started.state.step, 'websites');
   assert.equal(started.shouldShow, true);
+
+  // Every screen the wizard saves is one the server takes.
+  for (const step of ['helper', 'server', 'finish']) assert.equal(service.onboardingUpdate({ step }).state.step, step);
 });
 
 test('a missing or corrupted onboarding key (existing library) never opens the wizard even with zero sources', t => {

@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type InputHTMLAttributes, type Reac
 import { ArrowUpRight, Check, Copy, Search } from 'lucide-react';
 import { useApp } from '../lib/context.ts';
 import { safeLink } from '../lib/links.ts';
-import { described, Glyph, type RowIcon } from './form.tsx';
+import { described, Glyph, useMore, withToggle, type RowIcon } from './form.tsx';
 
 export function Empty({ title, detail, children }: { title: string; detail?: string; children?: ReactNode }) {
   return (
@@ -48,11 +48,12 @@ export function CopyValue({ value, label }: { value: string; label: string }) {
 }
 
 /** The label names the switch, and the hint under it describes it, so a screen reader says them apart. */
-export function Switch({ checked, disabled, onChange, label, hint, icon }: { checked: boolean; disabled?: boolean; onChange(next: boolean): void; label: string; hint?: string; icon?: RowIcon }) {
+export function Switch({ checked, disabled, onChange, label, hint, more, icon }: { checked: boolean; disabled?: boolean; onChange(next: boolean): void; label: string; hint?: string; more?: ReactNode; icon?: RowIcon }) {
   const id = useId();
+  const { toggle, text } = useMore(more, label);
   return (
     <label className={`switch-row${disabled ? ' is-disabled' : ''}${icon ? ' has-icon' : ''}`}>
-      <span className="switch-copy">{icon && <Glyph icon={icon} />}<span id={`${id}-label`}>{label}</span>{hint && <span className="hint" id={`${id}-hint`}>{hint}</span>}</span>
+      <span className="switch-copy">{icon && <Glyph icon={icon} />}{withToggle(<span id={`${id}-label`}>{label}</span>, !hint && toggle)}{hint && withToggle(<span className="hint" id={`${id}-hint`}>{hint}</span>, toggle)}{text}</span>
       <input type="checkbox" role="switch" aria-labelledby={`${id}-label`} aria-describedby={hint ? `${id}-hint` : undefined} checked={checked} disabled={disabled} onChange={event => onChange(event.currentTarget.checked)} />
       <span className="switch" aria-hidden="true"><i /></span>
     </label>

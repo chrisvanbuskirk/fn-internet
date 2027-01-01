@@ -49,6 +49,7 @@ export interface PostDetails {
   card?: { url: string; title: string; description?: string | undefined; site?: string | undefined; image?: string | undefined } | undefined;
   quote?: { author: PostPerson; text: string; links: PostLink[]; media: PostMedia[]; url?: string | undefined; at?: string | undefined; warning?: string | undefined; sensitive?: boolean | undefined } | undefined;
   quotesUrl?: string | undefined;
+  quoteUnavailable?: 'deleted' | 'private' | 'withheld' | undefined;
   repostedBy?: PostPerson | undefined;
   replyTo?: { handle: string; name?: string | undefined } | undefined;
   counts?: { replies?: number | undefined; reposts?: number | undefined; likes?: number | undefined; quotes?: number | undefined } | undefined;
@@ -362,7 +363,7 @@ export interface ThreadTarget { externalId: string; ref?: string | undefined }
 
 /** Upfront cost and limit disclosure for a paid conversation provider (such as X). */
 export interface ThreadCost {
-  /** Worst-case cost in USD micro-dollars (e.g. 195_000 for $0.195). */
+  /** Worst-case cost in USD micro-dollars (e.g. 455_000 for $0.455). */
   maxMicros: number;
   /** Hard cap on posts fetched in one load. */
   maxPosts: number;
@@ -1192,6 +1193,7 @@ export type OnboardingStepId =
   | 'youtube'
   | 'people'
   | 'helper'
+  | 'server'
   | 'finish'
   | 'agent'
   | 'social-pick'

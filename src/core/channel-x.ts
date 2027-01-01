@@ -105,7 +105,7 @@ export class XChannel implements Channel {
     if (stored.author?.replace(/^@/, '').toLowerCase() === username.toLowerCase()) return 'unknown';
     if (mentionsHandle(text, username)) return 'summoned';
     if (stored.post?.quotesUrl) {
-      const quotedAuthor = xStatusAuthor(stored.post.quotesUrl);
+      const quotedAuthor = stored.post.quote?.author.handle ?? xStatusAuthor(stored.post.quotesUrl);
       if (!quotedAuthor || quotedAuthor.toLowerCase() === 'i') return 'unknown';
       if (quotedAuthor.toLowerCase() === username.toLowerCase()) return 'summoned';
     }

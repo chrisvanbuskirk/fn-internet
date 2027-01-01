@@ -153,6 +153,32 @@ function QuotedPost({ pictures, post, large, revealed, attachable = false, onLin
   return large ? <div className="post-quote">{body}</div> : <span className="post-quote">{body}</span>;
 }
 
+/** Who a quoted post on X is by, from its address, when the address says. */
+const quotedHandle = (url: string | undefined) => {
+  const handle = url ? /^https:\/\/(?:www\.|mobile\.)?(?:x|twitter)\.com\/([A-Za-z0-9_]{1,15})\/status(?:es)?\/[0-9]{1,19}/i.exec(url)?.[1] : undefined;
+  return handle && handle.toLowerCase() !== 'i' ? handle : undefined;
+};
+
+/** What stands in for a quoted post that isn't here: why, when its network said, or who it's by. Null when there's none. */
+export function quoteNote(post: PostDetails): string | null {
+  if (post.quote) return null;
+  if (post.quoteUnavailable === 'deleted') return 'The quoted post was deleted';
+  if (post.quoteUnavailable === 'private') return 'The quoted post is from a private account';
+  if (post.quoteUnavailable === 'withheld') return "The quoted post isn't available";
+  if (!post.quotesUrl) return null;
+  const handle = quotedHandle(post.quotesUrl);
+  return handle ? `Quotes a post by @${handle}` : 'Quotes a post';
+}
+
+/** A quoted post that can't be shown, as one quiet line, which opens it where there's somewhere to go. */
+function QuoteNote({ post, onLink }: { post: PostDetails; onLink?(href: string): void }) {
+  const note = quoteNote(post);
+  if (!note) return null;
+  const href = post.quoteUnavailable === 'deleted' ? null : safeLink(post.quotesUrl);
+  if (onLink && href) return <a className="post-quote-note" href={href} title={href} onClick={event => { event.preventDefault(); onLink(href); }}><Quote size={12} />{note}<span className="post-quote-note-open">Open on X</span></a>;
+  return <span className="post-quote-note"><Quote size={12} />{note}</span>;
+}
+
 function Counts({ counts }: { counts: NonNullable<PostDetails['counts']> }) {
   const rows: [ReactNode, number | undefined, string][] = [[<MessageCircle size={12} />, counts.replies, 'replies'], [<Repeat2 size={13} />, counts.reposts, 'reposts'], [<Heart size={12} />, counts.likes, 'likes'], [<Quote size={11} />, counts.quotes, 'quotes']];
   const shown = rows.filter(([, value, label]) => value !== undefined && (label !== 'quotes' || value > 0));
@@ -193,7 +219,7 @@ export function PostInList({ item, post, saved }: { item: Item; post: PostDetail
             ? <span className="post-warning"><EyeOff size={12} />Sensitive media</span>
             : <Media pictures={pictures} media={post.media} slot="media" />}
           {post.quote && <QuotedPost pictures={pictures} post={post} />}
-          {post.quotesUrl && !post.quote && <span className="post-quote post-quote-only"><Quote size={12} />Quotes a post</span>}
+          <QuoteNote post={post} />
           {post.card && <Card pictures={pictures} card={post.card} hideImage={post.sensitive} />}
         </>}
       {post.counts && <Counts counts={post.counts} />}
@@ -210,7 +236,6 @@ export function PostInDetail({ item, post, onLink, onInspectImage }: { item: Ite
   const mediaHidden = !revealed && (Boolean(post.warning) || Boolean(post.sensitive));
   const hasPictures = post.media.length > 0 || Boolean(post.card?.image);
   const quoteHidden = !revealed && Boolean(post.quote && (post.quote.warning || post.quote.sensitive || (post.sensitive && post.quote.media.length)));
-  const quotes = safeLink(post.quotesUrl);
   const pictures: Pictures = slot => postImage(item.id, slot);
   return (
     <>
@@ -237,7 +262,7 @@ export function PostInDetail({ item, post, onLink, onInspectImage }: { item: Ite
       {!hidden && <div className="post-parts">
         {!mediaHidden && <Media pictures={pictures} media={post.media} slot="media" large context={author.name} attachable onInspectImage={onInspectImage} />}
         {post.quote && <QuotedPost pictures={pictures} post={post} large revealed={revealed} attachable onLink={onLink} onInspectImage={onInspectImage} />}
-        {quotes && !post.quote && <a className="post-quote post-quote-only" href={quotes} onClick={event => { event.preventDefault(); onLink(quotes); }}><Quote size={12} />Open quoted post</a>}
+        <QuoteNote post={post} onLink={onLink} />
         {post.card && <Card pictures={pictures} card={post.card} large hideImage={mediaHidden} onLink={onLink} />}
       </div>}
       <p className="post-when">{post.postedAt && <>Posted {dateText(post.postedAt, { dateStyle: 'medium', timeStyle: 'short' })} · {item.connectorId === 'mastodon' ? 'Boosted' : 'Reposted'} </>}{dateText(when, { dateStyle: 'medium', timeStyle: 'short' })}</p>
@@ -256,7 +281,6 @@ export function PostInThread({ post, at, pictures, onLink, onInspectImage }: { p
   const mediaHidden = !revealed && (Boolean(post.warning) || Boolean(post.sensitive));
   const hasPictures = post.media.length > 0 || Boolean(post.card?.image);
   const quoteHidden = !revealed && Boolean(post.quote && (post.quote.warning || post.quote.sensitive || (post.sensitive && post.quote.media.length)));
-  const quotes = safeLink(post.quotesUrl);
   const author = post.author;
   return (
     <span className="row-text post">
@@ -273,7 +297,7 @@ export function PostInThread({ post, at, pictures, onLink, onInspectImage }: { p
       {!hidden && <>
         {!mediaHidden && <Media pictures={pictures} media={post.media} slot="media" context={author?.name} onInspectImage={onInspectImage} />}
         {post.quote && <QuotedPost pictures={pictures} post={post} revealed={revealed} onLink={onLink} onInspectImage={onInspectImage} />}
-        {quotes && !post.quote && <a className="post-quote post-quote-only" href={quotes} onClick={event => { event.preventDefault(); onLink(quotes); }}><Quote size={12} />Open quoted post</a>}
+        <QuoteNote post={post} onLink={onLink} />
         {post.card && <Card pictures={pictures} card={post.card} hideImage={mediaHidden} onLink={onLink} />}
       </>}
       {post.counts && <Counts counts={post.counts} />}

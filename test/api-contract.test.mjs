@@ -13,17 +13,23 @@ const freePort = () => new Promise((resolve, reject) => { const probe = createSe
 /** The synthetic demo library, on a port of its own. It holds every kind of thing, so most reads have something to return. */
 async function demoServer(t) {
   const port = await freePort();
-  const child = spawn(process.execPath, [demo, '--port', String(port)], { stdio: 'ignore', env: { ...process.env, FN_INTERNET_NO_OS_STORE: '1' } });
+  const child = spawn(process.execPath, [demo, '--port', String(port)], { stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, FN_INTERNET_NO_OS_STORE: '1' } });
+  let errors = '';
+  child.stderr.setEncoding('utf8').on('data', chunk => { errors = (errors + chunk).slice(-2_000); });
+  let exited = null;
+  child.once('exit', code => { exited = code; });
   t.after(() => { child.kill(); });
   const base = `http://127.0.0.1:${port}`;
-  for (let tries = 0; tries < 100; tries += 1) {
+  // A loaded Windows runner, with every other test file running beside this one, has taken more than 15 s to bring the demo library up, so wait by the clock, and stop at once if the server quits.
+  const deadline = Date.now() + 60_000;
+  while (Date.now() < deadline && exited === null) {
     try { if ((await fetch(`${base}/api/v1/status`, { signal: AbortSignal.timeout(1_000) })).ok) return base; } catch { /* Not listening yet. */ }
     await new Promise(resolve => setTimeout(resolve, 150));
   }
-  throw new Error('The demo server did not start.');
+  throw new Error(exited === null ? `The demo server did not start within 60 s. ${errors}` : `The demo server quit (exit ${exited}) before it started. ${errors}`);
 }
 
-test('every read the contract lists answers in the shape it promises', { timeout: 120_000 }, async t => {
+test('every read the contract lists answers in the shape it promises', { timeout: 180_000 }, async t => {
   const base = await demoServer(t);
   const report = await checkApi({ base, spec, token: 'demo-agent-token' });
   const failed = report.results.filter(entry => entry.outcome === 'failed').map(entry => `GET ${entry.path}: ${entry.problems.slice(0, 3).join('; ')}`);

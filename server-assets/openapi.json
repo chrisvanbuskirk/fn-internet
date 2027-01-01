@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "fn internet API",
-    "version": "1.92.0",
+    "version": "1.94.0",
     "description": "Private shared-library API for the fn internet desktop app and its iPhone, iPad, and Android apps. Reach remotely through Tailscale Serve. There are no application login accounts or per-user reading states: every device the person approved shares one library. Outbound X and YouTube account authorization uses browser-bound OAuth and does not authenticate callers of this API. Provider credentials authorize outbound collection and are never returned. X-Fn-Internet is a request marker, not authentication. Unknown JSON fields and unknown/repeated query parameters are rejected. Legacy /api paths alias the same operations; new clients should use /api/v1.\n\nA request from anywhere but the computer running fn internet needs a device's access token, allowed the scope each operation lists under `security`. Without one the answer is 401, and with one that wasn't allowed enough it is 403. A request made on that computer needs none. Many routes have a rule of their own on top, such as this computer only, which their descriptions give.\n\nWithin v1 the contract only grows: new routes, new optional request fields, and new response fields. A client ignores response fields it doesn't know, and checks `GET /server` before using anything newer than it was built for: `contractVersion` is this contract's version, and `capabilities` names features added since clients first shipped. Because a server rejects request fields it doesn't know, a client sends a newer field only when the server says it has it. A change that would break a client in the field gets a new prefix, not a change to v1."
   },
   "servers": [
@@ -6353,7 +6353,7 @@
       "post": {
         "operationId": "loadThread",
         "summary": "Read the conversation around a post from Bluesky, Mastodon, or X (cost-confirmed)",
-        "description": "For Bluesky and Mastodon: at most 10 earlier posts, two levels of replies, 40 posts, and 30 seconds. For X: requires `confirm: true` (and `agent.approve` from paired devices), caps at 10 recent replies from the last 7 days plus the target post, its parent, and any quoted post (at most $0.20 on your X API account, counted against the daily X allowance when connected via OAuth). Kept in memory for 15 minutes and never written to the library. Two requests for one post share one read, and asking again within 30 seconds returns what was just read. A failed read keeps what was read before and says why in `error`.",
+        "description": "For Bluesky and Mastodon: at most 10 earlier posts, two levels of replies, 40 posts, and 30 seconds. For X: requires `confirm: true` (and `agent.approve` from paired devices), caps at 10 recent replies from the last 7 days plus the target post, its parent, and any quoted post (at most $0.46 with their pictures on your X API account, counted against the daily X allowance when connected via OAuth). Kept in memory for 15 minutes and never written to the library. Two requests for one post share one read, and asking again within 30 seconds returns what was just read. A failed read keeps what was read before and says why in `error`.",
         "parameters": [
           {
             "name": "id",
@@ -26113,7 +26113,8 @@
           },
           "remainingPosts": {
             "type": "integer",
-            "minimum": 0
+            "minimum": 0,
+            "description": "The most posts what's left of today's allowance could pay for at the post price alone. X also charges for each picture, so fewer when posts carry pictures, and a check asks only for as many as could each have four."
           },
           "postCostMicros": {
             "type": "integer",
@@ -30551,7 +30552,7 @@
           },
           "xMostPerDayMicros": {
             "type": "integer",
-            "description": "On X, while collection is on: the most these checks can cost per day for posts, in millionths of a dollar. The daily allowance still applies."
+            "description": "On X, while collection is on: the most these checks can cost per day for posts and their pictures, in millionths of a dollar. The daily allowance still applies."
           },
           "postsPerCheck": {
             "type": "integer"
@@ -31794,6 +31795,11 @@
             "format": "uri",
             "description": "A quoted post known only by its address."
           },
+          "quoteUnavailable": {
+            "type": "string",
+            "enum": ["deleted", "private", "withheld"],
+            "description": "Why the quoted post can't be shown, when its network said so: deleted, from a private account, or withheld (blocked, detached, waiting for approval, or its author's account is gone). Absent while a quote is still to be read."
+          },
           "repostedBy": {
             "$ref": "#/components/schemas/PostPerson"
           },
@@ -32193,7 +32199,10 @@
                   "scheduled-work",
                   "podcast-downloads",
                   "podcast-storage",
-                  "podcast-playback"
+                  "podcast-playback",
+                  "background-server",
+                  "server",
+                  "version"
                 ],
                 "description": "Present when the desktop window draws this setting as its own control under the answer, showing its value when shown. One that can cost money, remove something, or cut off another device says so beside it before anything changes. A client that doesn't know the control shows the setting as a link."
               },
@@ -33711,6 +33720,7 @@
               "youtube",
               "people",
               "helper",
+              "server",
               "finish",
               "agent",
               "social-pick",
@@ -33782,6 +33792,7 @@
               "youtube",
               "people",
               "helper",
+              "server",
               "finish",
               "agent",
               "social-pick",

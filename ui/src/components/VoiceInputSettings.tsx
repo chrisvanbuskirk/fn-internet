@@ -76,7 +76,7 @@ export function VoiceInputSettings({ settings, onSettings }: { settings: HostSet
     <Section
       id="settings-voice-input"
       title="Voice input"
-      footer="The mic beside a message box turns what you say into text with Whisper, on this computer. Nothing you say leaves it, and nothing is sent until you press Send. The models are the same ones podcast transcripts use."
+      footer="The mic beside a message box turns what you say into text on this computer, with the Whisper models podcast transcripts use. Nothing you say leaves it, and nothing is sent until you press Send."
     >
       <StatusRow
         state={!status ? 'off' : status.available ? 'on' : chosenMissing || !status.processor ? 'problem' : 'off'}

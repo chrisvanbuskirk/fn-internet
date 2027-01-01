@@ -130,7 +130,7 @@ test('with the shared timeline set up, resuming someone on X is not a cost, beca
   assert.equal(service.xResumeCosts(), true);
   const paid = await say(service, 'Resume them', [{ name: 'sources_update', args: { id: first.id, enabled: true } }]);
   assert.equal(paid.proposals[0].level, 'cost');
-  assert.match(paid.proposals[0].changes.join(' '), /X charges \$0\.005 per post collected\./);
+  assert.match(paid.proposals[0].changes.join(' '), /X charges \$0\.005 per post and \$0\.005 per picture collected\./);
   assert.throws(() => service.peopleSet({ ids: [first.id], quiet: false }), /can cost money/);
 
   collect(service);

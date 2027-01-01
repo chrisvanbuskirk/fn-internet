@@ -327,7 +327,7 @@ export function Sidebar({
         <div className="side-status-row">
           <p className="side-status" title={server.state === 'running' ? `Server running on port ${server.port}` : `Server ${server.state}`}>
             <span className={`dot dot-${server.state}`} aria-hidden="true" />
-            <span>{server.state === 'running' ? (refreshing ? 'Refreshing…' : refreshedText(status?.lastSyncedAt)) : server.state === 'failed' ? 'Server stopped' : 'Server starting…'}</span>
+            <span>{server.state === 'running' ? (refreshing ? 'Refreshing…' : refreshedText(status?.lastSyncedAt)) : server.state === 'failed' || server.state === 'stopped' ? 'Server stopped' : 'Server starting…'}</span>
           </p>
           <button
             type="button"

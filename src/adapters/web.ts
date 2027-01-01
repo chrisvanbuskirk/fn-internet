@@ -15,6 +15,7 @@ import { FAULT_WORDS, failureLine, failureLog, knownReason, libraryFault, Offlin
 import { CredentialDamaged, CredentialStore, CredentialsUnavailable, PlainFilesNotOffered, PrivateLockBusy } from '../core/credentials.js';
 import { syncOutcome, ChangesError, EditionError, HomeChoiceError, RequestKeyError, StaleStateError, ThisComputerOnlyError } from '../core/service.js';
 import { MORE_LIMIT } from '../core/home.js';
+import { holdServer } from '../core/server-lock.js';
 import { holdLibrary, HomeConflict } from '../core/store.js';
 import { AgentRequestError, agentTokenMatches, createAgentToken, type Agent } from '../core/agent.js';
 import { LocalModelConfigError } from '../core/agent-local.js';
@@ -38,8 +39,11 @@ import { checkFeedReader, serveFeedRead, stopFeedReads } from '../connectors/fee
 import { checkKeyStore } from '../core/keystore.js';
 import { parseRefreshHours, RefreshScheduler } from '../core/schedule.js';
 import { AutomationScheduler } from '../core/automations.js';
+import { announceToPhones, tailscaleOrigin } from '../core/tailnet.js';
 import { xFeedSettings, xFeedSettingsPatch } from '../core/x-feed.js';
+import { BackgroundServer } from './background.js';
 import { refuseIfServedElsewhere } from './installed-jobs.js';
+import type { AppEvent } from './owner-socket.js';
 
 const MAX_BODY_BYTES = 16 * 1024;
 /** Notes allow up to 12,000 characters, which can reach ~48 KB in UTF-8 (e.g. CJK or emoji). */
@@ -47,7 +51,7 @@ const MAX_NOTE_BODY_BYTES = 64 * 1024;
 /** Read-aloud preview/synthesis accepts longer articles so the core can trim cleanly to each provider's character limit. */
 const MAX_SPEECH_BODY_BYTES = 256 * 1024;
 /** The version of server-assets/openapi.json this server answers to. `test/api-contract.test.mjs` keeps them equal. */
-export const CONTRACT_VERSION = '1.92.0';
+export const CONTRACT_VERSION = '1.94.0';
 /**
  * Features a client may need to look for before using them, by a name that never changes. Within v1 a name is only
  * ever added, so a client built for a newer server can tell what an older one lacks. The contract says what each means.
@@ -100,7 +104,7 @@ export interface WebServerOptions {
   agentCliReleases?: Pick<AgentCliReleases, 'check' | 'describe' | 'startDaily'>;
   /** The on-board agent and the per-launch token its routes require. Only the desktop app sets this. */
   agent?: { service: Agent; token: string };
-  /** Private desktop pipe. Only the waiting request's ID goes to the menu bar. */
+  /** For the app's shell, over its pipe or its socket. Only the waiting request's ID goes to the menu bar. */
   onPendingSignIn?: (id: string | null) => void;
   /** Where one line about each failure nobody planned for goes. The program writes them to its log. */
   log?: (line: string) => void;
@@ -116,17 +120,6 @@ function appOrigin(value: string): string {
   // A development window is served by a local bundler. Nothing else may call across origins.
   if (/^http:\/\/(?:localhost|127\.0\.0\.1):\d{1,5}$/.test(value)) return value;
   throw new Error('App origin must be a fn internet webview or a loopback development origin.');
-}
-
-function tailscaleOrigin(value: string | undefined): URL | undefined {
-  if (value === undefined) return undefined;
-  let url: URL;
-  try { url = new URL(value); } catch { throw new Error('Invalid Tailscale origin.'); }
-  if (url.protocol !== 'https:' || !/^[a-z0-9-]+\.[a-z0-9-]+\.ts\.net$/.test(url.hostname) ||
-      url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
-    throw new Error('Tailscale origin must be an HTTPS ts.net origin without a path.');
-  }
-  return url;
 }
 
 /** An answer other than success. `code` is for a program and `field` names what was wrong, when that's known. */
@@ -179,9 +172,12 @@ function json(res: ServerResponse, status: number, value: unknown): void {
   res.end(body);
 }
 
+/** A server that runs by itself writes to the app's log. Otherwise whoever started this one chose where its stderr goes. */
+let ownLog: ((text: string) => void) | undefined;
+
 /** Best-effort stderr write so disk-full or closed-pipe errors never crash the error handler. */
 function writeStderr(text: string): void {
-  try { process.stderr.write(text); } catch { /* A full disk or broken pipe must never crash the server or error handler. */ }
+  try { if (ownLog) ownLog(text); else process.stderr.write(text); } catch { /* A full disk or broken pipe must never crash the server or error handler. */ }
 }
 
 /** Answers with what a person can act on. `report` hears about anything this has no plan for, answered or not. */
@@ -2000,21 +1996,40 @@ export async function closeWebServer(server: Server): Promise<void> {
   while (pending?.size) await Promise.allSettled([...pending]);
 }
 
-/** Private pipe to the desktop shell. Only an opted-in release notice carries the show's display name. */
-function desktopEvent(event: Record<string, unknown>): void {
-  process.stdout.write(`${JSON.stringify(event)}\n`);
+/** How the app hears from this server: the pipe of the shell that started it, or a socket for one that didn't. Set for either. */
+interface AppChannel {
+  /** Only an opted-in release notice carries the show's display name. */
+  say(event: AppEvent): void;
+  /** Whether anyone would hear it now. */
+  heard(): boolean;
 }
+let app: AppChannel | undefined;
+const shellPipe: AppChannel = { say: event => { process.stdout.write(`${JSON.stringify(event)}\n`); }, heard: () => true };
+
+/** Set for a server nobody started, which finds what the app would have told it. */
+let background: BackgroundServer | undefined;
+
+/** The same as `STOP_TIMEOUT` in the shell, and shorter than `SERVER_LOCK_WAIT_MS`, so the next server outwaits this one. */
+const APP_CLOSE_MS = 8_000;
+/** What a shell reports for a program that SIGTERM ended. */
+const ENDED_BY_SIGNAL = 143;
+/** Lets another server have this library. Set while this one has it. */
+let letGoOfLibrary: (() => void) | undefined;
+
+const readArguments = (args: string[]) => parseArgs({ args, strict: true, allowPositionals: false, options: {
+  'data-dir': { type: 'string' }, port: { type: 'string' }, 'tailscale-origin': { type: 'string' }, 'tailscale-user': { type: 'string' },
+  'refresh-hours': { type: 'string' }, desktop: { type: 'boolean' }, 'dev-origin': { type: 'string' },
+  'podcast-ffmpeg': { type: 'string' }, 'podcast-ffprobe': { type: 'string' }, 'podcast-whisper': { type: 'string' }, 'podcast-model': { type: 'string' },
+  'app-version': { type: 'string' }, confirm: { type: 'boolean' }, 'claude-path': { type: 'string' }, 'codex-path': { type: 'string' }, 'grok-path': { type: 'string' }, 'check-key-store': { type: 'string' }, 'check-feed-reader': { type: 'boolean' }, 'read-feed': { type: 'boolean' }, 'dev-plain-credentials': { type: 'boolean' }, 'automatic-backups': { type: 'boolean' }, 'no-automatic-backups': { type: 'boolean' }, 'migrate-credentials': { type: 'boolean' }, 'list-backups': { type: 'boolean' }, 'restore-backup': { type: 'string' }, help: { type: 'boolean', short: 'h' },
+  service: { type: 'boolean' }, settings: { type: 'string' }, 'log-file': { type: 'string' }, 'app-id': { type: 'string' },
+} });
 
 async function main(args: string[]): Promise<void> {
-  const { values } = parseArgs({ args, strict: true, allowPositionals: false, options: {
-    'data-dir': { type: 'string' }, port: { type: 'string' }, 'tailscale-origin': { type: 'string' }, 'tailscale-user': { type: 'string' },
-    'refresh-hours': { type: 'string' }, desktop: { type: 'boolean' }, 'dev-origin': { type: 'string' },
-    'podcast-ffmpeg': { type: 'string' }, 'podcast-ffprobe': { type: 'string' }, 'podcast-whisper': { type: 'string' }, 'podcast-model': { type: 'string' },
-    'app-version': { type: 'string' }, confirm: { type: 'boolean' }, 'claude-path': { type: 'string' }, 'codex-path': { type: 'string' }, 'grok-path': { type: 'string' }, 'check-key-store': { type: 'string' }, 'check-feed-reader': { type: 'boolean' }, 'read-feed': { type: 'boolean' }, 'dev-plain-credentials': { type: 'boolean' }, 'automatic-backups': { type: 'boolean' }, 'no-automatic-backups': { type: 'boolean' }, 'migrate-credentials': { type: 'boolean' }, 'list-backups': { type: 'boolean' }, 'restore-backup': { type: 'string' }, help: { type: 'boolean', short: 'h' },
-  } });
+  let { values } = readArguments(args);
   process.stderr.on('error', () => {});
+  if (values.desktop) app = shellPipe;
   if (values.help) {
-    process.stdout.write('fn-internet-server [--data-dir PATH] [--port 4317] [--tailscale-origin https://host.tailnet.ts.net:8444] [--refresh-hours 7,12,19] [--claude-path PATH] [--codex-path PATH] [--grok-path PATH] [--podcast-ffmpeg PATH] [--podcast-ffprobe PATH] [--podcast-whisper PATH] [--podcast-model PATH] [--automatic-backups] [--no-automatic-backups] [--check-key-store load|store] [--check-feed-reader] [--migrate-credentials --confirm --data-dir PATH] [--list-backups] [--restore-backup NAME]\nBinds only 127.0.0.1; an optional exact Tailscale Serve origin enables private remote access.\n');
+    process.stdout.write('fn-internet-server [--data-dir PATH] [--port 4317] [--tailscale-origin https://host.tailnet.ts.net:8444] [--refresh-hours 7,12,19] [--claude-path PATH] [--codex-path PATH] [--grok-path PATH] [--podcast-ffmpeg PATH] [--podcast-ffprobe PATH] [--podcast-whisper PATH] [--podcast-model PATH] [--automatic-backups] [--no-automatic-backups] [--check-key-store load|store] [--check-feed-reader] [--migrate-credentials --confirm --data-dir PATH] [--list-backups] [--restore-backup NAME]\nfn-internet-server --service [--app-id ID | --settings PATH] [--log-file PATH] [--data-dir PATH] runs by itself with the desktop app\'s saved settings.\nBinds only 127.0.0.1; an optional exact Tailscale Serve origin enables private remote access.\n');
     return;
   }
   if (values['check-key-store'] !== undefined) {
@@ -2051,6 +2066,16 @@ async function main(args: string[]): Promise<void> {
     }
     return;
   }
+  if (values.service) {
+    if (values.desktop) throw new Error('A server is either started by the app or runs by itself.');
+    background = new BackgroundServer(values);
+    ownLog = background.log;
+    // Node says why it crashed on stderr, which nobody keeps for a server the system started.
+    process.on('uncaughtExceptionMonitor', error => background?.note(failureLine('Stopped by', error)));
+    ({ values } = readArguments([...background.args, ...args]));
+  }
+  // Either way the app's window uses this server, now or later.
+  const forApp = Boolean(values.desktop || background);
   const port = integer(values.port, '--port', 1, 65_535) ?? 4317;
   tailscaleOrigin(values['tailscale-origin']);
   const refreshHours = values['refresh-hours'] === undefined ? undefined : parseRefreshHours(values['refresh-hours']);
@@ -2086,6 +2111,14 @@ async function main(args: string[]): Promise<void> {
     ...(values['codex-path'] ? { codex: validateAgentCliPath(values['codex-path']) } : {}),
     ...(values['grok-path'] ? { grok: validateAgentCliPath(values['grok-path']) } : {}),
   };
+  // Before the library is opened, because opening it can upgrade it, and a server that's already running would be reading it.
+  letGoOfLibrary = await holdServer(resolve(dataDir), { port, version: values['app-version'] });
+  let shutdown = (_signal?: NodeJS.Signals): void => { background?.stopped(); process.exit(); };
+  if (background) {
+    background.starting({ port, version: values['app-version'], dataDir: resolve(dataDir) });
+    // Before the library is opened, because upgrading one takes a while, and an app that finds nobody here starts its own.
+    app = await background.open({ version: values['app-version'], dataDir: resolve(dataDir), defaultLibrary: !values['data-dir'] && !process.env.FN_INTERNET_DATA_DIR }, () => shutdown());
+  }
   const service = createService(dataDir);
   service.podcasts.tools = { ...service.podcasts.tools,
     ...(values['podcast-ffprobe'] ? { ffprobe: validateAgentCliPath(values['podcast-ffprobe']) } : {}),
@@ -2102,13 +2135,13 @@ async function main(args: string[]): Promise<void> {
   // Starting never begins a move, but it finishes one that stopped part way, which only ever acts on what the key can open.
   try {
     const { moved, plainLeft } = await service.credentialResumeMigration(CREDENTIALS_WAIT_MS);
-    if (moved.length) process.stderr.write(`Finished moving ${moved.length} saved keys into encrypted files.\n`);
-    if (plainLeft.length) process.stderr.write(`${plainLeft.length} plain key files don't match what's encrypted, so they count for nothing and were left. See credentials storage.\n`);
-    if (service.credentialStorage().goingBack && service.credentialMode() === 'private-file') process.stderr.write("Going back to plain files stopped part way. Keys that are due a refresh can't be used until credentials decrypt-to-files finishes it.\n");
+    if (moved.length) writeStderr(`Finished moving ${moved.length} saved keys into encrypted files.\n`);
+    if (plainLeft.length) writeStderr(`${plainLeft.length} plain key files don't match what's encrypted, so they count for nothing and were left. See credentials storage.\n`);
+    if (service.credentialStorage().goingBack && service.credentialMode() === 'private-file') writeStderr("Going back to plain files stopped part way. Keys that are due a refresh can't be used until credentials decrypt-to-files finishes it.\n");
   } catch (error) {
     let partWay = false;
     try { partWay = service.credentialMode() === 'migrating'; } catch { /* Then it can't say so. */ }
-    process.stderr.write(`${partWay ? 'Saved keys are still part way through moving.' : "Saved keys can't be used yet."} ${error instanceof Error ? error.message : ''}\n`);
+    writeStderr(`${partWay ? 'Saved keys are still part way through moving.' : "Saved keys can't be used yet."} ${error instanceof Error ? error.message : ''}\n`);
   }
   const agentToken = createAgentToken();
   const { agent, detector: agentClis } = createAgent(service, { paths: agentCliPaths, ...(values['app-version'] ? { appVersion: values['app-version'] } : {}) });
@@ -2117,11 +2150,11 @@ async function main(args: string[]): Promise<void> {
     agent: { token: agentToken, service: agent },
     agentClis,
     agentCliReleases: new AgentCliReleases(),
-    appOrigins: values.desktop ? [desktopAppOrigin(), ...(values['dev-origin'] ? [values['dev-origin']] : [])] : [],
+    appOrigins: forApp ? [desktopAppOrigin(), ...(values['dev-origin'] ? [values['dev-origin']] : [])] : [],
     log: line => { writeStderr(line); },
     // Not in a development window or an explicit no-refresh test launch, so a copied library can never rotate the real mirror folder.
-    automaticBackups: Boolean((values.desktop || values['automatic-backups']) && !values['dev-origin'] && !values['no-automatic-backups'] && !process.env.FN_INTERNET_NO_REFRESH),
-    ...(values.desktop ? { onPendingSignIn: (id: string | null) => desktopEvent({ event: 'pending-sign-in', id }) } : {}),
+    automaticBackups: Boolean((forApp || values['automatic-backups']) && !values['dev-origin'] && !values['no-automatic-backups'] && !process.env.FN_INTERNET_NO_REFRESH),
+    ...(forApp ? { onPendingSignIn: (id: string | null) => app?.say({ event: 'pending-sign-in', id }) } : {}),
   });
   try {
     await new Promise<void>((resolveListening, reject) => {
@@ -2135,26 +2168,39 @@ async function main(args: string[]): Promise<void> {
     service.close();
     throw error;
   }
-  if (values.desktop) desktopEvent({ event: 'listening', port, dataDir: resolve(dataDir), agentToken });
-  else process.stdout.write(`fn internet server is available at http://127.0.0.1:${port}/api/v1\n`);
-  // A refresh might have run in the CLI while the desktop window was hidden. Only a desktop sidecar claims these notices.
-  const notices = values.desktop ? setInterval(() => {
+  if (!forApp) process.stdout.write(`fn internet server is available at http://127.0.0.1:${port}/api/v1\n`);
+  app?.say({ event: 'listening', port, dataDir: resolve(dataDir), agentToken });
+  background?.running();
+  // The shell does this for a server it started.
+  const stopAnnouncing = background && values['tailscale-origin'] ? announceToPhones({ origin: values['tailscale-origin'], localPort: port }) : undefined;
+  // A refresh might have run in the CLI while the desktop window was hidden. Only a server the app is listening to claims
+  // these notices, so one that comes while the app is closed waits in the library.
+  const notices = forApp ? setInterval(() => {
     try {
-      const notice = service.podcasts.takeReleaseNotice();
-      if (notice) desktopEvent({ event: 'podcast-release', ...notice });
+      const notice = app?.heard() ? service.podcasts.takeReleaseNotice() : null;
+      if (notice) app?.say({ event: 'podcast-release', ...notice });
     } catch { /* Another library process may briefly own the write lock. Try on the next tick. */ }
   }, 5000).unref() : null;
   let closing = false;
-  const shutdown = () => {
+  shutdown = signal => {
     if (closing) return;
     closing = true;
+    // The system starts one that runs by itself again unless it ended well, and only the app can ask for that. Someone who
+    // stops the process gets another, and the system means it when it stops one itself.
+    const code = () => background ? (signal ? ENDED_BY_SIGNAL : 0) : process.exitCode;
     if (notices) clearInterval(notices);
+    stopAnnouncing?.();
+    // The shell stops waiting after this long too. Without it, a server whose app was force quit could keep the next one out.
+    if (forApp) setTimeout(() => process.exit(background ? code() : 1), APP_CLOSE_MS).unref();
     // A credential prompt nobody has answered would otherwise keep this process open.
     void closeWebServer(server)
       .catch(() => { process.exitCode = 1; })
       .finally(() => {
         try { service.close(); } catch { process.exitCode = 1; }
-        if (values.desktop || service.credentialsWaiting) process.exit();
+        // First, so the next server finds neither this one's word nor its socket once it has the library.
+        background?.stopped();
+        letGoOfLibrary?.();
+        if (forApp || service.credentialsWaiting) process.exit(code());
       });
   };
   process.once('SIGINT', shutdown);
@@ -2166,14 +2212,21 @@ async function main(args: string[]): Promise<void> {
 function startupFailure(error: unknown): void {
   const inUse = error instanceof Error && 'code' in error && error.code === 'EADDRINUSE';
   const failure = inUse ? { code: 'port_in_use', message: 'That local port is already in use.' } : startFailure(error);
-  const desktop = process.argv.includes('--desktop');
-  if (desktop) desktopEvent({ event: 'error', code: failure.code, ...(failure.message ? { message: failure.message } : {}) });
+  const said = { code: failure.code, ...(failure.message ? { message: failure.message } : {}) };
+  // Bad arguments fail before anything has read them.
+  if (process.argv.includes('--desktop')) app = shellPipe;
+  app?.say({ event: 'error', ...said });
+  background?.failed(said);
   writeStderr(`${failure.message ?? 'Could not start the local server. Check the arguments and data directory.'}\n`);
   // The sentence above is for a person. This is what a report of it needs.
   if (!inUse) writeStderr(`${new Date().toISOString()} ${failureLine('Starting', error)}\n`);
-  process.exitCode = 1;
+  // What it said needs a person, as it does when the app starts one. The system would only start this one again, so it's told
+  // that all is well, and the app starts it when it opens.
+  process.exitCode = background ? 0 : 1;
+  // A credential prompt can keep this process open for a while after it has given up on serving.
+  letGoOfLibrary?.();
   // An unanswered OS credential-store prompt keeps a libuv worker alive; exit cleanly after writing the startup error.
-  if (desktop) process.exit(1);
+  if (app || background) process.exit();
 }
 
 // A packaged single executable has no script path, so it is always the entry point.

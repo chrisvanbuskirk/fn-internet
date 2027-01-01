@@ -125,5 +125,82 @@ export async function fetchXHome(accountId: string, token: string, limit: number
     items.push({ authorId: entry.author_id, item: { externalId: entry.id, url: `https://x.com/i/status/${entry.id}`, title, summary: line.slice(0,1000) || title, kind: 'post',
       ...(publishedAt ? { publishedAt } : {}), ...(artwork ? { imageUrl: artwork } : {}), post } });
   }
-  return { items, returned: rows.length, newestId: newest, hasMore: Boolean(record(response.meta).next_token) };
+  // X bills each picture it includes, once, however many posts carry it.
+  return { items, returned: rows.length, billedMedia: mediaByKey.size, newestId: newest, hasMore: Boolean(record(response.meta).next_token) };
+}
+
+/** What a quoted post can be on X, without who wrote it, which comes from who you follow or a lookup of its own. */
+export interface XQuotedPost { authorId: string; quote: Omit<NonNullable<PostDetails['quote']>, 'author'> }
+/** Why X wouldn't give a quoted post: it was deleted, or it's from an account that only its followers can read. */
+export type XQuoteMissing = 'deleted' | 'private';
+const MAX_QUOTE_CHARS = 3000;
+const QUOTE_FIELDS = 'author_id,created_at,attachments,entities,note_tweet,possibly_sensitive';
+
+const idList = (ids: readonly string[]) => {
+  if (!ids.length || ids.length > 100 || new Set(ids).size !== ids.length || !ids.every(id)) throw new Error('Invalid X lookup request.');
+  return ids.join(',');
+};
+
+/** The posts in a lookup X couldn't give, by why. Anything else it complains about leaves the post to ask for again. */
+function missingFrom(errors: unknown, asked: ReadonlySet<string>) {
+  const missing = new Map<string, XQuoteMissing>();
+  if (!Array.isArray(errors)) return missing;
+  for (const raw of errors.slice(0, 200)) {
+    const entry = record(raw);
+    const which = typeof entry.resource_id === 'string' ? entry.resource_id : entry.value;
+    if (typeof which !== 'string' || !asked.has(which) || typeof entry.type !== 'string') continue;
+    if (entry.type.endsWith('/resource-not-found')) missing.set(which, 'deleted');
+    else if (entry.type.endsWith('/not-authorized-for-resource')) missing.set(which, 'private');
+  }
+  return missing;
+}
+
+/**
+ * Quoted posts by their IDs, with their words, links, and pictures. X bills each post it returns and each picture, and
+ * nothing for who wrote them, which this doesn't ask for. A quoted post that quotes another keeps that one as a link.
+ */
+export async function fetchXQuotedPosts(ids: readonly string[], token: string, api: ApiFetcher = fetchApiJson) {
+  const url = new URL('https://api.x.com/2/tweets');
+  url.search = new URLSearchParams({ ids: idList(ids), 'tweet.fields': QUOTE_FIELDS, expansions: 'attachments.media_keys', 'media.fields': 'url,preview_image_url,type,alt_text,width,height' }).toString();
+  const response = record(await api(url.href, { bearerToken: token, oauthProvider: 'x', signal: AbortSignal.timeout(15_000) }));
+  const rows = response.data ?? [];
+  if (response.error || !Array.isArray(rows) || rows.length > ids.length) throw new Error('X returned an invalid post lookup.');
+  const asked = new Set(ids);
+  const media = Array.isArray(record(response.includes).media) ? record(response.includes).media as unknown[] : [];
+  const mediaByKey = indexXMedia(media);
+  const posts = new Map<string, XQuotedPost>();
+  for (const raw of rows) {
+    const entry = record(raw);
+    if (!id(entry.id) || !asked.has(entry.id) || !id(entry.author_id) || typeof entry.text !== 'string' || posts.has(entry.id)) throw new Error('X returned an invalid post identity.');
+    // Its own quote isn't read, so the link to it stays in its words.
+    const { post, publishedAt } = normalizeXTweet({ ...entry, referenced_tweets: undefined }, mediaByKey);
+    const text = post.text.slice(0, MAX_QUOTE_CHARS).trimEnd();
+    const links = post.links.filter(link => link.end <= text.length).slice(0, 50);
+    posts.set(entry.id, { authorId: entry.author_id, quote: { text, links, media: post.media, ...(publishedAt ? { at: publishedAt } : {}), ...(post.sensitive ? { sensitive: true } : {}) } });
+  }
+  const missing = missingFrom(response.errors, asked);
+  for (const found of posts.keys()) missing.delete(found);
+  // X charges for each distinct picture it includes, whichever post it belongs to.
+  return { posts, missing, billedPosts: rows.length, billedMedia: mediaByKey.size };
+}
+
+/** People by their IDs: a name, a handle, and a picture. X bills each one it returns. */
+export async function fetchXUsers(ids: readonly string[], token: string, api: ApiFetcher = fetchApiJson) {
+  const url = new URL('https://api.x.com/2/users');
+  url.search = new URLSearchParams({ ids: idList(ids), 'user.fields': 'name,username,profile_image_url' }).toString();
+  const response = record(await api(url.href, { bearerToken: token, oauthProvider: 'x', signal: AbortSignal.timeout(15_000) }));
+  const rows = response.data ?? [];
+  if (response.error || !Array.isArray(rows) || rows.length > ids.length) throw new Error('X returned an invalid people lookup.');
+  const asked = new Set(ids);
+  const people = new Map<string, PostDetails['author'] & {}>();
+  for (const raw of rows) {
+    const entry = record(raw);
+    if (!id(entry.id) || !asked.has(entry.id) || people.has(entry.id)) throw new Error('X returned an invalid person.');
+    if (typeof entry.username !== 'string' || !/^[A-Za-z0-9_]{1,15}$/.test(entry.username)) continue;
+    const avatar = steadyImage(entry.profile_image_url);
+    people.set(entry.id, { name: literalText(entry.name, 200) || entry.username, handle: entry.username, ...(avatar ? { avatar } : {}) });
+  }
+  // Someone X says isn't there, or won't show, such as a suspended account.
+  const missing = new Set([...missingFrom(response.errors, asked).keys()].filter(person => !people.has(person)));
+  return { people, missing, billedUsers: rows.length };
 }

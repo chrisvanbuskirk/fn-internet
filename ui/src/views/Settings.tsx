@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { AArrowUp, AppWindow, Archive, BookOpenText, AudioLines, CircleStop, Clock, DatabaseBackup, Download, Eye, FileCode2, FileText, Folder, FolderOpen, Globe, Moon, Sun, Trash2, Type as TypeIcon, Hash, History, Info, Layers, Link2, Minus, PenLine, Plug, Plus, Power, QrCode as QrIcon, RefreshCw, RotateCw, Rss, ScrollText, Share2, Shield, ShieldCheck, SunMoon } from 'lucide-react';
+import { AArrowUp, AppWindow, Compass, Archive, BookOpenText, AudioLines, CircleStop, Clock, DatabaseBackup, Download, Eye, FileCode2, Folder, FolderOpen, Globe, Moon, Sun, Trash2, Type as TypeIcon, Hash, History, Layers, Link2, Minus, PenLine, Plug, Plus, Power, QrCode as QrIcon, RefreshCw, RotateCw, Rss, ScrollText, Share2, ShieldCheck, SunMoon } from 'lucide-react';
 import { agentApi, refreshAgentStatus } from '../lib/agent.ts';
 import { api, apiBase } from '../lib/api.ts';
 import { groupRules, type GroupRule } from '../lib/group-rules.ts';
@@ -11,16 +11,17 @@ import type { SettingsSection } from '../lib/settings-nav.ts';
 import { tailnetConflict } from '../lib/tailnet.ts';
 import { onThemeChange, storedTheme, type Theme } from '../lib/theme.ts';
 import { DEFAULT_TEXT_SIZE, TEXT_SIZES, chooseTextSize, onTextSize, stepTextSize, textSize, type TextSize } from '../lib/text-size.ts';
-import type { AgentSharing, AgentWebSearchSettings, BackupFile, BackupSettings, DevicePairing, Devices, HostSettings, QrLoginStart, RetentionStatus, Schedules, ServerInfo, SignInRequest, TailscaleStatus, TranscriptionTools, UpdateState } from '../lib/types.ts';
+import type { AgentSharing, AgentWebSearchSettings, BackgroundServer, BackupFile, BackupSettings, DevicePairing, Devices, HostSettings, QrLoginStart, RetentionStatus, Schedules, SignInRequest, TailscaleStatus, TranscriptionTools } from '../lib/types.ts';
 import { AgentClisPanel, ApiProvidersPanel, LocalModelPanel } from '../components/AgentProviders.tsx';
 import { APPROVE_HINT } from '../components/DeviceSignIn.tsx';
 import { HomeThemes } from '../components/HomeThemes.tsx';
 import { FontTiles, ThemeTiles } from '../components/Appearance.tsx';
-import { ColorThemeRows, ReadingModeSwitch, ScheduledWork, StartupSwitches, type HostState } from '../components/SettingControls.tsx';
+import { AboutSection, BackgroundSwitch, ColorThemeRows, ReadingModeSwitch, ScheduledWork, ServerHead, StartupSwitches, type HostState } from '../components/SettingControls.tsx';
 export { useHostState, type HostState } from '../components/SettingControls.tsx';
 import { KeepEditor } from '../components/KeepEditor.tsx';
 import { PodcastLibrarySettings } from '../components/PodcastLibrary.tsx';
 import { ReadAloudSettings } from '../components/ReadAloudSettings.tsx';
+import { ServerRuns } from '../components/ServerRuns.tsx';
 import { VoiceInputSettings } from '../components/VoiceInputSettings.tsx';
 import { backupKind, ConfirmRestore, OlderBackupsRow, rememberRestored, RestoreList } from '../components/RestoreBackup.tsx';
 import { QrCode } from '../components/QrCode.tsx';
@@ -30,18 +31,6 @@ import { BlueskyGlyph, MastodonGlyph, XGlyph, YouTubeGlyph } from '../components
 import { CopyValue, ExternalLink, Field, Switch } from '../components/ui.tsx';
 import { ChildList, CollectNow, Latest, SectionKeep, SectionOverview, SectionRefresh } from './ConnectionDetail.tsx';
 
-function uptimeLabel(startedAt?: string): string | null {
-  if (!startedAt) return null;
-  const elapsed = Math.max(0, Date.now() - Date.parse(startedAt));
-  if (!Number.isFinite(elapsed)) return null;
-  const minutes = Math.floor(elapsed / 60_000);
-  if (minutes < 1) return 'just started';
-  if (minutes < 60) return `up ${minutes}m`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `up ${hours}h ${minutes % 60}m`;
-  const days = Math.floor(hours / 24);
-  return `up ${days}d ${hours % 24}h`;
-}
 
 
 export function GeneralPane({ host }: { host: HostState }) {
@@ -55,7 +44,7 @@ export function GeneralPane({ host }: { host: HostState }) {
           <ThemeTiles />
         </Row>
       </Section>
-      <Section id="settings-colors" title="Color theme" footer="Changes the backgrounds and accent color around Home. Text keeps its own colors, and Home keeps the colors of its design.">
+      <Section id="settings-colors" title="Color theme" footer="The backgrounds and accent color around Home, one for light and one for dark. Home keeps its own design's colors.">
         <ColorThemeRows />
       </Section>
       <Section id="settings-text" title="Text">
@@ -85,8 +74,10 @@ export function GeneralPane({ host }: { host: HostState }) {
       <Section id="settings-general" title={host.settings ? 'Startup' : undefined}>
         <StartupSwitches host={host} />
       </Section>
-      <Section id="settings-setup" title="Setup guide" footer="Walk through choosing sections, OPML and YouTube imports, social accounts, and connecting an agent again.">
-        <ActionRow onClick={openOnboarding}>Run setup guide</ActionRow>
+      <Section id="settings-setup" title="Setup guide">
+        <Row label="Setup guide" icon={Compass} hint="Choose sections, imports, accounts, an agent, and the server again.">
+          <button type="button" className="btn btn-small" onClick={openOnboarding}>Run setup guide</button>
+        </Row>
       </Section>
     </div>
   );
@@ -236,7 +227,7 @@ function StorageSection() {
   const { storage, lastSweep } = status;
   return (
     <Section id="settings-storage" title="Storage" footer={<>
-      <p>This is the default for every group below.</p>
+      <p>The default for every group below. Saved items always stay.</p>
       <p>The library is {sizeText(storage.fileBytes)}, with {plural(storage.items, 'item')}, {storage.saved.toLocaleString()} saved.{storage.backups ? ` Backups take another ${sizeText(storage.backupBytes)}, and still hold anything removed after they were made.` : ''}</p>
       {lastSweep && <p className={lastSweep.failed ? 'error-text' : undefined}>{lastSweep.failed ? `Couldn't clean up ${moment(lastSweep.at)}, so nothing was removed. It tries again at the next refresh.` : `Last cleaned up ${moment(lastSweep.at)}. ${lastSweep.removed ? `Removed ${plural(lastSweep.removed, 'item')}.` : 'Nothing to remove.'}`}</p>}
     </>}>
@@ -347,9 +338,10 @@ function BackupSection() {
     announce('Backup settings saved.');
   });
   return (
-    <Section id="settings-backups" title="Backups" footer="Private snapshots of your whole library, chats and notes included, without keys or sign-ins. Automatic backups prune older automatic copies once the limit is reached; a chat you delete stays in older copies until they age out or you remove them.">
-      <Row icon={History} label={latest ? `Last backup ${moment(latest.createdAt)}` : 'No backups yet'} hint={settings.lastAutoError ?? undefined} />
-      <Row icon={Clock} label="Automatic backups" hint="Made quietly while the app is open.">
+    <Section id="settings-backups" title="Backups">
+      <Row icon={History} label={latest ? `Last backup ${moment(latest.createdAt)}` : 'No backups yet'} hint={settings.lastAutoError ?? 'Private copies of your whole library, chats and notes included, without keys or sign-ins.'}
+        more={settings.lastAutoError ? 'Backups are private copies of your whole library, chats and notes included, without keys or sign-ins.' : 'A chat you delete stays in older copies until they age out or you remove them.'} />
+      <Row icon={Clock} label="Automatic backups" hint="Made quietly while the server is running." more="Once there are more than you keep, the oldest automatic copy is removed.">
         <select aria-label="Automatic backups" disabled={busy} value={settings.schedule} onChange={event => updateSettings({ schedule: event.currentTarget.value as BackupSettings['schedule'] })}>
           <option value="off">Off</option>
           <option value="daily">Daily</option>
@@ -366,7 +358,7 @@ function BackupSection() {
         </Row>
       )}
       {inApp && (
-        <Row icon={Folder} label="Also copy to folder" hint={settings.copyTo ? settings.copyTo : 'Optional second folder such as iCloud Drive or an external drive.'} stacked={Boolean(settings.copyTo)}>
+        <Row icon={Folder} label="Also copy to folder" hint={settings.copyTo ? settings.copyTo : 'A second place for each copy, such as iCloud Drive or an external drive.'} stacked={Boolean(settings.copyTo)}>
           <div className="btn-row">
             <button type="button" className="btn btn-small" disabled={busy} onClick={() => void run(async () => {
               const folder = await native.pickBackupFolder();
@@ -421,8 +413,8 @@ export function LibraryPane({ host }: { host: HostState }) {
       {host.settings && <ScheduledWork id="settings-refresh" settings={host.settings} info={host.info} onSettings={host.setSettings} />}
       <StorageSection />
       <GroupsSection scheduled={host.settings?.refreshEnabled !== false} />
-      <Section id="settings-library" title="Library" footer="Holds your database, saved keys, and sign-ins. The backups below leave keys and sign-ins out, so after restoring one on another computer, you save those again.">
-        <Row label="Folder" icon={Folder} stacked><code className="path">{server.dataDir ?? 'Not known yet'}</code></Row>
+      <Section id="settings-library" title="Library">
+        <Row label="Folder" icon={Folder} stacked hint="Holds your database, saved keys, and sign-ins." more="The backups below leave keys and sign-ins out, so after restoring one on another computer, you save those again."><code className="path">{server.dataDir ?? 'Not known yet'}</code></Row>
         <Row label="Sources" icon={Rss}>{status?.sourceCount ?? '—'}</Row>
         <Row label="Items" icon={Layers}>{status?.total ?? '—'}</Row>
         <ActionRow icon={FolderOpen} onClick={() => void native.revealDataDir().catch(fail)}>Open folder</ActionRow>
@@ -548,9 +540,9 @@ export function ProvidersPane() {
   );
 }
 
-function TailnetSection({ settings, info, onSettings, onPairQr }: {
+function TailnetSection({ settings, background, onSettings, onPairQr }: {
   settings: HostSettings;
-  info: ServerInfo | null;
+  background: BackgroundServer | null;
   onSettings(next: HostSettings): void;
   onPairQr?: () => void;
 }) {
@@ -562,18 +554,18 @@ function TailnetSection({ settings, info, onSettings, onPairQr }: {
   useEffect(() => { void load(); }, [load]);
   const sharing = Boolean(settings.tailscaleOrigin);
   const ready = Boolean(status?.installed && status.connected);
-  const state = !status ? 'Checking…' : !status.installed ? 'Tailscale not installed' : !status.connected ? 'Tailscale not connected' : sharing && status.served ? 'On' : 'Off';
+  const state = !status ? 'Checking…' : !status.installed ? 'Tailscale not installed' : !status.connected ? 'Tailscale not connected' : sharing && status.served ? 'Shared on your tailnet' : 'Not shared';
   const missing = ready && sharing && !status?.served;
   const ownerLogin = status?.userLogin ?? settings.tailscaleUserLogin ?? null;
-  const up = uptimeLabel(info?.startedAt);
   return (
-    <Section id="settings-tailnet" title="Remote access" footer={<><p>Tailscale Serve gives this library a private HTTPS address. iPhones on your tailnet find it automatically or can scan a QR code below.</p><p>Sharing, stopping, and limiting access each restart the local server, which interrupts an account sign-in in progress.</p></>}>
+    <Section id="settings-tailnet" title="Remote access">
       <StatusRow aligned state={missing || status?.funnel || status?.conflict ? 'problem' : sharing && status?.served ? 'on' : 'off'}
-        hint={[ownerLogin ? `Signed in as ${ownerLogin}` : null, up ? `Server ${up}` : null].filter(Boolean).join(' · ') || undefined}>
+        hint={ownerLogin ? `Signed in to Tailscale as ${ownerLogin}` : 'Tailscale Serve gives this library a private HTTPS address on your tailnet.'}
+        more="Phones on your tailnet find the address by themselves, or scan a QR code below. Sharing, stopping, and limiting access each restart the server, which ends an account sign-in in progress.">
         {state}
       </StatusRow>
       {sharing && settings.tailscaleOrigin && (
-        <Row label="Remote address" icon={Link2} stacked>
+        <Row label="Remote address" icon={Link2} stacked hint={background?.state === 'off' ? 'Works while fn internet is open. To reach it after you quit, keep the server running in Server & About.' : 'Your phones and other devices reach the library here.'}>
           <div className="remote-address-bar">
             <CopyValue value={settings.tailscaleOrigin} label="remote address" />
             {status?.served && onPairQr && (
@@ -774,7 +766,7 @@ export function DevicesPane({ host, approvedDevice }: { host: HostState; approve
   const [qrTrigger, setQrTrigger] = useState(0);
   return (
     <div className="settings-embedded">
-      {host.settings && <TailnetSection settings={host.settings} info={host.info} onSettings={host.setSettings} onPairQr={() => setQrTrigger(n => n + 1)} />}
+      {host.settings && <TailnetSection settings={host.settings} background={host.background} onSettings={host.setSettings} onPairQr={() => setQrTrigger(n => n + 1)} />}
       <DevicesSection tailnetOrigin={host.settings?.tailscaleOrigin ?? null} approvedDevice={approvedDevice} qrTrigger={qrTrigger} />
     </div>
   );
@@ -782,18 +774,18 @@ export function DevicesPane({ host, approvedDevice }: { host: HostState; approve
 
 const STOPPED_KEYS = new Set(['no-store', 'locked', 'missing', 'going-back', 'unreadable']);
 
-function KeysSection() {
+function KeysSection({ host }: { host: HostState }) {
   const { keys, epoch, loadKeys, announce, server } = useApp();
   const [busy, run] = useTask();
   const [choosing, setChoosing] = useState(false);
   useEffect(() => { void loadKeys().catch(() => {}); }, [epoch, loadKeys]);
   if (!keys) return null;
   const packaged = inApp && !import.meta.env.DEV;
-  const { tag, on, detail } = keysRow(keys, packaged ? 'packaged' : inApp ? 'development' : undefined);
+  const { tag, on, line, detail } = keysRow(keys, packaged ? 'packaged' : inApp ? 'development' : undefined);
   const command = moveKeysCommand(keys, server.dataDir);
   return (
     <Section id="settings-keys" title="Saved keys">
-      <StatusRow state={on ? 'on' : STOPPED_KEYS.has(keys.state) ? 'problem' : 'off'} hint={detail}>{tag}</StatusRow>
+      <StatusRow state={on ? 'on' : STOPPED_KEYS.has(keys.state) ? 'problem' : 'off'} hint={line} more={line === detail ? undefined : detail}>{tag}</StatusRow>
       {keys.state === 'no-store' && (choosing
         ? <>
             <p className="hint">{PLAIN_FILES_WARNING}</p>
@@ -817,7 +809,7 @@ function KeysSection() {
             <li>{command
               ? <>Copy this command now, because quitting closes these steps. Change its first part if the app isn't in Applications.<CopyValue value={command} label="command that moves the keys" /></>
               : <>Note the command, because quitting closes these steps: <code>fn-internet-server</code>, which is next to the app's own program, with <code>--migrate-credentials --confirm --data-dir</code> and this library's folder.</>}</li>
-            <li>Quit fn internet from its icon in the menu bar or tray, and stop anything else that opens this library. Update those first, because an older version can't read encrypted keys.</li>
+            <li>{host.background?.inUse && 'Stop the server, below, because it runs without the app. '}Quit fn internet from its icon in the menu bar or tray, and stop anything else that opens this library. Update those first, because an older version can't read encrypted keys.</li>
             <li>Copy the library folder somewhere private. That's your way back.</li>
             <li>Run the command in {command ? 'Terminal, and approve the prompt if macOS asks' : 'a terminal'}.</li>
             <li>Open fn internet again. Once this says Encrypted and your accounts work, delete the copy, because it still holds the plain keys.</li>
@@ -832,100 +824,54 @@ function KeysSection() {
 export function ServerPane({ host }: { host: HostState }) {
   const { server, announce, fail } = useApp();
   const [port, setPort] = useState<number | null>(host.settings?.port ?? null);
+  const [changing, setChanging] = useState(false);
   const [busy, run] = useTask();
   useEffect(() => { if (host.settings) setPort(host.settings.port); }, [host.settings]);
   const local = `${apiBase()}/api/v1`;
+  const settings = host.settings;
   return (
     <div className="settings-embedded">
-      <KeysSection />
-      <Section id="settings-server" title="Server" footer={<p>Requests that change anything must send <code>X-Fn-Internet: 1</code>. It marks intent and is not a password.</p>}>
-        <StatusRow aligned state={server.state === 'running' ? 'on' : server.state === 'failed' ? 'problem' : 'off'} hint={server.state === 'running' ? uptimeLabel(host.info?.startedAt) ?? undefined : undefined}>{server.state === 'running' ? 'Running' : server.state === 'failed' ? 'Stopped' : 'Starting'}</StatusRow>
-        <Row label="Port" icon={Hash}>{server.port}</Row>
-        <Row label="Local API address" icon={Link2} stacked><CopyValue value={local} label="local API address" /></Row>
-        <ActionRow icon={RotateCw} disabled={busy} onClick={() => void run(async () => { await native.restartServer(); announce('Server restarted.'); })}>Restart</ActionRow>
-        <ActionRow icon={ScrollText} onClick={() => void native.revealLogs().catch(fail)}>Show log</ActionRow>
-        <LinkRow url={`${local}/openapi.json`} icon={FileCode2}>API contract</LinkRow>
-        {host.settings && (
-          <DisclosureRow summary="Change port" icon={PenLine}>
-            <form className="form-sub" onSubmit={event => { event.preventDefault(); if (port) void run(async () => { host.setSettings(await native.updateSettings({ port })); announce(`Server moved to port ${port}.`); }); }}>
-              <Row label="Port" htmlFor="server-port" hint="Restarting cancels an account authorization in progress."><input id="server-port" type="number" min={1024} max={65535} value={port ?? ''} required onChange={event => setPort(Number(event.currentTarget.value))} /></Row>
-              <ActionRow submit disabled={busy || port === host.settings.port}>Save</ActionRow>
-            </form>
-          </DisclosureRow>
-        )}
-      </Section>
+      <ServerHead host={host} />
+      {host.background && host.background.state !== 'unavailable' && (
+        <Section id="settings-background" title="Background">
+          <BackgroundSwitch host={host} />
+        </Section>
+      )}
+      <ServerRuns host={host} />
+      <KeysSection host={host} />
       <AboutSection version={server.version} />
+      <Section title="Port & log">
+        <Row label="Port" icon={Hash} hint="Where the server answers on this computer.">
+          <span>{server.port}</span>
+          {settings && !changing && <button type="button" className="btn btn-small" onClick={() => setChanging(true)}>Change…</button>}
+        </Row>
+        {settings && changing && (
+          <form className="form-row" onSubmit={event => {
+            event.preventDefault();
+            if (port) void run(async () => { host.setSettings(await native.updateSettings({ port })); setChanging(false); announce(`Server moved to port ${port}.`); });
+          }}>
+            <div className="form-label">
+              <label htmlFor="server-port">New port</label>
+              <span className="hint" id="server-port-hint">Saving restarts the server, which ends an answer or an account sign-in in progress.</span>
+            </div>
+            <div className="form-value">
+              <input id="server-port" type="number" min={1024} max={65535} value={port ?? ''} required aria-describedby="server-port-hint" onChange={event => setPort(Number(event.currentTarget.value))} />
+              <button type="submit" className="btn btn-small" disabled={busy || port === settings.port}>Save</button>
+              <button type="button" className="text-btn" disabled={busy} onClick={() => { setChanging(false); setPort(settings.port); }}>Cancel</button>
+            </div>
+          </form>
+        )}
+        <Row label="Local address" icon={Link2} stacked hint="For scripts and the command line on this computer."
+          more={<>Requests that change anything must send <code>X-Fn-Internet: 1</code>. It marks intent and is not a password.</>}>
+          <CopyValue value={local} label="local API address" />
+        </Row>
+        {inApp && (
+          <Row label="Log" icon={ScrollText} hint="A line for each failed start, and for each failure the app had no plan for.">
+            <button type="button" className="btn btn-small" onClick={() => void native.revealLogs().catch(fail)}>Show log</button>
+          </Row>
+        )}
+        <LinkRow url={`${local}/openapi.json`} icon={FileCode2} detail="OpenAPI">API contract</LinkRow>
+      </Section>
     </div>
   );
 }
-
-function AboutSection({ version }: { version: string }) {
-  const { announce, fail } = useApp();
-  const [update, setUpdate] = useState<UpdateState | null>(null);
-  const [busy, setBusy] = useState(false);
-
-  useEffect(() => {
-    if (!inApp) return;
-    let active = true;
-    const stop = native.onUpdateStatus(next => { if (active) setUpdate(next); });
-    void native.updateStatus().then(next => { if (active) setUpdate(next); }).catch(() => {});
-    return () => { active = false; stop(); };
-  }, []);
-
-  const check = () => {
-    if (busy) return;
-    setBusy(true);
-    void native.checkForUpdate(false).then(next => {
-      setUpdate(next);
-      if (next.status === 'up_to_date') announce('fn internet is up to date.');
-    }).catch(fail).finally(() => setBusy(false));
-  };
-
-  const install = () => {
-    if (busy) return;
-    setBusy(true);
-    void native.installUpdate().catch(error => {
-      fail(error);
-      setBusy(false);
-    });
-  };
-
-  const pct = update?.total && update.total > 0 ? Math.min(100, Math.round((update.downloaded / update.total) * 100)) : null;
-  const working = busy || update?.status === 'checking' || update?.status === 'downloading' || update?.status === 'installing';
-  const summary = !update || update.status === 'idle'
-    ? 'Checks GitHub Releases for signed updates.'
-    : update.status === 'checking'
-      ? 'Checking for updates…'
-      : update.status === 'up_to_date'
-        ? 'You have the latest version.'
-        : update.status === 'available'
-          ? `Version ${update.version} is ready to install.`
-          : update.status === 'downloading'
-            ? `Downloading version ${update.version ?? ''}…${pct !== null ? ` ${pct}%` : ''}`
-            : update.status === 'installing'
-              ? `Installing version ${update.version ?? ''} and restarting…`
-              : update.error ?? 'Could not check for updates.';
-
-  return (
-    <Section id="settings-about" title="About & Updates" footer={inApp ? 'Updates are verified with an embedded signing key before anything is installed.' : undefined}>
-      <Row label="Version" icon={Info}>{version}</Row>
-      {inApp && (
-        <>
-          <Row label="Updates" icon={RefreshCw} hint={summary}>
-            {update?.status === 'available'
-              ? <button type="button" className="btn btn-small" disabled={working} onClick={install}>Install and restart</button>
-              : <button type="button" className="btn btn-small" disabled={working} onClick={check}>{update?.status === 'checking' ? 'Checking…' : 'Check for updates'}</button>}
-          </Row>
-          {update?.status === 'available' && update.notes && (
-            <Row label={`What's new in ${update.version}`} icon={Download} stacked>
-              <p className="hint" style={{ whiteSpace: 'pre-wrap' }}>{update.notes}</p>
-            </Row>
-          )}
-        </>
-      )}
-      <LinkRow url={`${apiBase()}/privacy`} icon={Shield}>Privacy</LinkRow>
-      <LinkRow url={`${apiBase()}/terms`} icon={FileText}>Terms</LinkRow>
-    </Section>
-  );
-}
-
