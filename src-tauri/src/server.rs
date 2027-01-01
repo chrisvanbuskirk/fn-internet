@@ -80,6 +80,19 @@ impl Inner {
         Ok(())
     }
 
+    /// Gives up the server there is, and says what's so until the next one: stopped, or already starting. What the last one
+    /// ended of is no longer why anything is.
+    fn let_go(&mut self, state: &str) -> Option<Run> {
+        self.generation += 1;
+        self.crash_times.clear();
+        self.status.state = state.into();
+        self.status.error = None;
+        self.status.error_detail = None;
+        self.agent_token = None;
+        self.sign_in.update(None);
+        self.run.take()
+    }
+
     /// Classifies an exit for `generation` after stdout has drained.
     /// Returns `None` if this generation was already superseded by a stop or restart.
     fn finish_exit(&mut self, generation: u64) -> Option<(Option<u32>, String)> {
@@ -467,7 +480,7 @@ impl ServerManager {
         }
         let _lifecycle = self.lifecycle.lock().unwrap();
         // First, so the one the system starts finds the library free, and one it ends isn't in the middle of something.
-        self.stop_locked(true);
+        self.stop_to_start();
         let answer = if on { service::turn_on() } else { service::turn_off() };
         self.start_locked(settings);
         answer
@@ -672,18 +685,23 @@ impl ServerManager {
 
     /// `stop` is for a server that runs by itself: whether to ask it to end, or only to leave it.
     fn stop_locked(&self, stop: bool) {
-        let run = {
-            let mut inner = self.inner.lock().unwrap();
-            inner.generation += 1;
-            inner.crash_times.clear();
-            inner.status.state = "stopped".into();
-            inner.agent_token = None;
-            inner.sign_in.update(None);
-            inner.run.take()
-        };
+        let run = self.inner.lock().unwrap().let_go("stopped");
         crate::sync_tray_menu(&self.app);
         if let Some(run) = run {
             end_run(run, stop);
+        }
+    }
+
+    /// Ends a server that another one follows, and says so first. Ending it waits for what it's in the middle of, and until
+    /// then nothing else would show that the person was heard.
+    fn stop_to_start(&self) {
+        let (run, status) = {
+            let mut inner = self.inner.lock().unwrap();
+            (inner.let_go("starting"), inner.status.clone())
+        };
+        self.publish(status);
+        if let Some(run) = run {
+            end_run(run, true);
         }
     }
 
@@ -727,7 +745,7 @@ impl ServerManager {
 
     pub fn restart(&self, settings: &Settings) {
         let _lifecycle = self.lifecycle.lock().unwrap();
-        self.stop_locked(true);
+        self.stop_to_start();
         self.start_locked(settings);
     }
 
@@ -971,6 +989,19 @@ mod tests {
         assert!(!is_server_status_target(&EventTarget::webview("browser")));
         assert!(!is_server_status_target(&EventTarget::webview_window("browser")));
         assert!(!is_server_status_target(&EventTarget::labeled("browser")));
+    }
+
+    #[test]
+    fn letting_go_of_a_server_says_what_comes_next_and_forgets_how_it_went() {
+        let mut inner = test_inner(2);
+        assert!(inner.install_run(2, spawn_dummy_run()).is_ok());
+        inner.status.error = Some("crashed".into());
+        inner.agent_token = Some("token".into());
+        let run = inner.let_go("starting").expect("the one that was running is given back to be ended");
+        end_run(run, true);
+        assert_eq!((inner.status.state.as_str(), inner.status.error.as_deref(), inner.generation), ("starting", None, 3));
+        assert!(inner.agent_token.is_none() && inner.run.is_none());
+        assert!(inner.let_go("stopped").is_none(), "and there's nothing more to end");
     }
 
     #[test]

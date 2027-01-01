@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useState } from 'react';
+import { native } from './native.ts';
 import type { KeysStatus, PublicSource, ServerStatus, Status } from './types.ts';
 import type { SettingsSection } from './settings-nav.ts';
 import type { ConnectionsSection } from './connections-nav.ts';
@@ -111,4 +112,27 @@ export function useTask(): [boolean, (work: () => Promise<void>) => Promise<void
     finally { setBusy(false); }
   }, [fail]);
   return [busy, run];
+}
+
+/**
+ * One user action that ends or restarts the server. The shell answers as soon as the next server is on its way, so this
+ * waits until it's back, or has said why not, and holds what the control says meanwhile. `then` gets how the server is.
+ */
+export function useServerTask<T>(): [T | null, (doing: T, work: () => Promise<unknown>, then?: (state: string) => unknown) => Promise<void>] {
+  const { fail } = useApp();
+  const [doing, setDoing] = useState<T | null>(null);
+  const run = useCallback(async (next: T, work: () => Promise<unknown>, then?: (state: string) => unknown) => {
+    setDoing(next);
+    try {
+      await work();
+      let { state } = await native.serverStatus();
+      while (state === 'starting') {
+        await new Promise(resolve => { setTimeout(resolve, 150); });
+        ({ state } = await native.serverStatus());
+      }
+      await then?.(state);
+    } catch (error) { fail(error); }
+    finally { setDoing(null); }
+  }, [fail]);
+  return [doing, run];
 }

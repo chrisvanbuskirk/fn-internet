@@ -1,0 +1,113 @@
+name: Time the background switch on a Mac
+# Temporary, for one branch: desktop.yml's Mac job has the same check. Removed before review.
+on:
+  push:
+    branches: [claude/project-thread-m6ae5a]
+permissions:
+  contents: read
+concurrency:
+  group: try-mac-switch
+  cancel-in-progress: true
+jobs:
+  try:
+    runs-on: macos-15
+    timeout-minutes: 25
+    env:
+      CARGO_PROFILE_RELEASE_LTO: 'off'
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: '0'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '256'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+      - id: app
+        uses: actions/cache/restore@v4
+        with:
+          path: built.tar
+          key: real-app-${{ hashFiles('src/**', 'src-tauri/**', 'ui/**') }}
+      - if: steps.app.outputs.cache-hit != 'true'
+        uses: dtolnay/rust-toolchain@stable
+      - if: steps.app.outputs.cache-hit != 'true'
+        run: |
+          npm ci
+          npm run sidecar
+          npx tauri build --bundles app --no-sign
+          tar -cf built.tar -C src-tauri/target/release/bundle/macos "fn internet.app"
+      - if: steps.app.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: built.tar
+          key: ${{ steps.app.outputs.cache-primary-key }}
+      - run: mkdir built && tar -xf built.tar -C built
+      - name: The switch, in beta 9 and in this branch
+        shell: bash
+        timeout-minutes: 14
+        run: |
+          set +e
+          A="/Applications/fn internet.app"; X="$A/Contents/MacOS/fn-internet"; U=http://127.0.0.1:4317/api/v1
+          cat > hold.py <<'S'
+          import http.client, socket, sys, time
+          if sys.argv[1] == "silent":
+              kept = socket.create_connection(("127.0.0.1", 4317)); time.sleep(40)
+          end = time.time() + 40
+          while time.time() < end:
+              try:
+                  c = http.client.HTTPConnection("127.0.0.1", 4317, timeout=20)
+                  while time.time() < end: c.request("GET", "/api/v1/status"); c.getresponse().read()
+              except Exception: time.sleep(0.5)
+          S
+          cat > watch.swift <<'S'
+          import ApplicationServices
+          import AppKit
+          let app = NSWorkspace.shared.runningApplications.first { $0.bundleIdentifier == "com.fninternet.desktop" }!
+          func attr(_ e: AXUIElement, _ n: String) -> AnyObject? { var v: AnyObject?; AXUIElementCopyAttributeValue(e, n as CFString, &v); return v }
+          func said(_ e: AXUIElement) -> [String] { [kAXTitleAttribute, kAXDescriptionAttribute, kAXHelpAttribute].compactMap { attr(e, $0) as? String } }
+          func find(_ e: AXUIElement, _ yes: (AXUIElement) -> Bool) -> AXUIElement? {
+            if yes(e) { return e }
+            for c in attr(e, kAXChildrenAttribute) as? [AXUIElement] ?? [] { if let f = find(c, yes) { return f } }
+            return nil
+          }
+          let root = AXUIElementCreateApplication(app.processIdentifier)
+          AXUIElementSetAttributeValue(root, "AXEnhancedUserInterface" as CFString, true as CFTypeRef)
+          Thread.sleep(forTimeInterval: 1)
+          let box = find(root) { attr($0, kAXRoleAttribute) as? String == "AXCheckBox" && said($0).contains { $0.hasPrefix("Keep the server running") } }
+          let go = find(root) { attr($0, kAXRoleAttribute) as? String == "AXButton" && said($0).contains { $0 == "Continue" } }
+          guard let box, let go else { print("not there"); exit(1) }
+          let t0 = Date(); var last = "", shot = CommandLine.arguments.count < 2
+          func at() -> Double { Date().timeIntervalSince(t0) }
+          print("press", AXUIElementPerformAction(box, kAXPressAction as CFString).rawValue)
+          while at() < 14 {
+            let now = "switch \(attr(box, kAXValueAttribute).map { "\($0)" } ?? "?") enabled \(attr(box, kAXEnabledAttribute) as? Bool ?? false), button \(said(go).first { !$0.isEmpty } ?? "?") enabled \(attr(go, kAXEnabledAttribute) as? Bool ?? false)"
+            if now != last { print(String(format: "%.2f", at()), now); last = now }
+            if !shot && at() > 0.25 {
+              shot = true
+              let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture"); p.arguments = ["-x", "-t", "jpg", "/tmp/\(CommandLine.arguments[1]).jpg"]; try? p.run()
+            }
+            usleep(40_000)
+          }
+          S
+          swiftc watch.swift -o watch
+          up() { for i in $(seq 1 40); do curl -sf $U/server >/dev/null && break; sleep 0.5; done; }
+          shot() { sips -Z 1300 -s formatOptions 45 /tmp/$1.jpg >/dev/null; echo "SHOT $1 $(base64 < /tmp/$1.jpg | tr -d '\n')"; }
+          away() { for i in $(seq 1 200); do pgrep -x fn-internet >/dev/null || break; sleep 0.1; done; }
+          try() {
+            echo "==== $1"; open "$A"; up
+            curl -s -X PATCH -H 'X-Fn-Internet: 1' -H 'content-type: application/json' -d '{"status":"in_progress","step":"server","selectedKinds":["websites"]}' $U/onboarding | cut -c1-120; echo
+            osascript -e 'tell application "fn internet" to quit'; away; sleep 1; open "$A"; up; sleep 4; curl -s $U/server | cut -c1-90; echo
+            for way in silent busy; do for to in on off; do
+              python3 hold.py $way & H=$!; sleep 1; echo "-- $1, $to, $way connection"; ./watch "$1-$way-$to"; "$X" --background-server status; kill $H; wait $H 2>/dev/null; up; sleep 1
+            done; done
+            python3 hold.py silent & H=$!; sleep 1; S=$(date +%s); osascript -e 'tell application "fn internet" to quit'; away; while pgrep -f fn-internet-server >/dev/null; do sleep 0.1; [ $(( $(date +%s) - S )) -gt 20 ] && break; done; echo "-- $1, quit took $(( $(date +%s) - S )) s"; kill $H
+            shot "$1-silent-on"
+          }
+          ditto "built/fn internet.app" "$A"; codesign --force --sign - "$A/Contents/MacOS/fn-internet-server"; codesign --force --sign - "$A"
+          try branch
+          "$X" --background-server off; tail -5 ~/Library/Logs/com.fninternet.desktop/server.log
+          rm -rf "$A" ~/Library/Application\ Support/com.fninternet.desktop ~/Library/Application\ Support/fn\ internet ~/Library/Application\ Support/fn-internet; sleep 2
+          curl -sL -o b9.tgz "https://github.com/chrisvanbuskirk/fn-internet/releases/download/v0.4.0-beta.9/fn-internet_macos-arm64.app.tar.gz"; mkdir b9; tar -xzf b9.tgz -C b9; ditto "b9/fn internet.app" "$A"; codesign -dv "$A" 2>&1 | grep -i "TeamId"
+          try beta9
+          "$X" --background-server off

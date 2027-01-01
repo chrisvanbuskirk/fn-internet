@@ -151,6 +151,7 @@ input::placeholder { color: var(--text-3) }
 
 .switch-row { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 20px }
 .switch-row.is-disabled { opacity: .6 }
+.switch-row > .spinner { margin-inline: -6px }
 .switch-copy { display: grid; gap: 2px }
 .switch-row input { position: absolute; opacity: 0; pointer-events: none }
 .switch { flex: none; position: relative; width: 36px; height: 21px; border-radius: 999px; background: var(--line-strong); transition: background .15s }
@@ -595,7 +596,7 @@ a.person-name:hover strong { text-decoration: underline }
 .form-value .x-budget-custom-controls input, .x-budget-custom-controls input { width: 84px; text-align: right; font-variant-numeric: tabular-nums }
 
 .banner { flex: none; display: flex; align-items: center; gap: 8px; padding: 6px 12px; font-size: 12.5px; line-height: 1.4 }
-.banner > span { flex: 1 }
+.banner > span:not(.spinner) { flex: 1 }
 .banner > svg { flex: none }
 /* Fixed at the top center above .shell and modal sheets so sign-in prompts are never pushed below 100vh or hidden behind Settings. */
 .device-request { position: fixed; top: 10px; left: 50%; z-index: 55; transform: translateX(-50%); max-width: calc(100vw - 180px); gap: 10px; padding: 8px 14px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--raised); box-shadow: 0 8px 28px rgba(0, 0, 0, .24); color: var(--text) }
@@ -627,7 +628,7 @@ body:has(.playback-bar) .toast { bottom: 94px }
 
 .boot { display: grid; place-items: center; height: 100vh; padding: 32px; background: var(--bg) }
 .boot-wait { display: flex; align-items: center; gap: 9px; color: var(--text-2) }
-.spinner { width: 14px; height: 14px; border: 2px solid var(--line-strong); border-top-color: var(--text-2); border-radius: 50%; animation: spin .8s linear infinite }
+.spinner { flex: none; width: 14px; height: 14px; border: 2px solid var(--line-strong); border-top-color: var(--text-2); border-radius: 50%; animation: spin .8s linear infinite }
 .boot-card { display: grid; gap: 12px; width: min(100%, 420px) }
 .boot-card h1 { font-size: 18px; font-weight: 650 }
 .boot-card > p { color: var(--text-2) }
@@ -1177,6 +1178,7 @@ body:has(.excerpt-sheet[open], .device-sheet[open], .sheet-backdrop) .browser-st
 .form-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--text-3); transform: translateY(-1px) }
 .form-status.is-on .form-dot { background: var(--ok) }
 .form-status.is-problem .form-dot { background: var(--error) }
+.form-status.is-working .form-dot, .server-head-line .form-dot.is-working { width: 10px; height: 10px; border: 2px solid var(--line-strong); border-top-color: var(--text-2); background: none; transform: none; animation: spin .8s linear infinite }
 
 /* A row's icon sits in a column of its own, and the hairline above the row starts where its words do. */
 .has-icon { --inset: 45px }
@@ -1495,6 +1497,7 @@ html[data-platform="mac"] .settings-backdrop { padding-top: 40px }
 .wiz-btn.is-primary { height: 42px; min-width: 150px; padding: 0 24px; background: var(--primary); color: var(--primary-text); font-size: 15px }
 .wiz-btn.is-primary:hover:not(:disabled) { opacity: .9; background: var(--primary) }
 .wiz-btn.is-primary:disabled { opacity: .35 }
+.wiz-btn.is-primary .spinner { border-color: color-mix(in srgb, currentColor 35%, transparent); border-top-color: currentColor }
 .wiz-btn.is-emphasis { background: var(--primary); color: var(--primary-text) }
 .wiz-btn.is-emphasis:hover:not(:disabled) { opacity: .9; background: var(--primary) }
 .wiz-btn.is-emphasis:disabled { opacity: .35 }
