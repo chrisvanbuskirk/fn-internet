@@ -73,7 +73,7 @@ export function GeneralPane({ host }: { host: HostState }) {
       <Section id="settings-general" title={host.settings ? 'Startup' : undefined}>
         <StartupSwitches host={host} />
       </Section>
-      <Section id="settings-setup" title="Setup guide" footer="Walk through choosing sections, OPML and YouTube imports, social accounts, and connecting an agent again.">
+      <Section id="settings-setup" title="Setup guide" footer="Walk through choosing sections, OPML and YouTube imports, social accounts, an agent, and the server again.">
         <ActionRow onClick={openOnboarding}>Run setup guide</ActionRow>
       </Section>
     </div>
@@ -562,7 +562,7 @@ function TailnetSection({ settings, background, info, onSettings, onPairQr }: {
         {state}
       </StatusRow>
       {sharing && settings.tailscaleOrigin && (
-        <Row label="Remote address" icon={Link2} stacked hint={background?.state === 'off' ? "Works while fn internet is open. To keep it working after you quit, turn on Keep the server running in the background, in Server & About." : undefined}>
+        <Row label="Remote address" icon={Link2} stacked hint={background?.state === 'off' ? "Works while fn internet is open. To keep it working after you quit, turn on Keep the server running after you quit, in Server & About." : undefined}>
           <div className="remote-address-bar">
             <CopyValue value={settings.tailscaleOrigin} label="remote address" />
             {status?.served && onPairQr && (

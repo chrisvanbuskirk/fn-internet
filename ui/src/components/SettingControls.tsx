@@ -82,25 +82,55 @@ export function ColorThemeRows() {
   </>;
 }
 
-/** Open at login and Keep running. Turning Keep running off is what cuts other devices off, so its hint says so while it's on. */
-export function StartupSwitches({ host }: { host: HostState }) {
+/**
+ * What Open at login says. With the background server in use it only brings the app back, because the server starts at
+ * login by itself.
+ */
+const OPEN_AT_LOGIN_HINTS = {
+  app: 'Opens fn internet in the menu bar or tray when you log in, without a window, so it starts collecting.',
+  alone: 'Puts fn internet in the menu bar when you log in. The server starts by itself either way.',
+};
+
+/** Open at login, by itself, so the setup guide can show it beside the background server. */
+export function OpenAtLoginSwitch({ host }: { host: HostState }) {
+  const [busy, run] = useTask();
+  return <Switch icon={Power} label="Open at login" hint={OPEN_AT_LOGIN_HINTS[host.background?.inUse ? 'alone' : 'app']} checked={host.autostart} disabled={busy}
+    onChange={next => void run(async () => { host.setAutostart(await native.setAutostart(next)); })} />;
+}
+
+/**
+ * What Keep running says. Turning it off is what cuts other devices off, unless the background server is in use, so the
+ * hint says which.
+ */
+const KEEP_RUNNING_HINTS = {
+  on: 'Closing the window leaves fn internet in the menu bar or tray, still collecting and answering your phones. Quit from there.',
+  off: 'Closing the window quits fn internet, so it stops collecting and your phones can\'t reach the library until you open it again.',
+  alone: 'Closing the window leaves fn internet in the menu bar. Turned off, closing it quits the app. The server keeps running either way.',
+};
+
+/** Keep running when the window closes. */
+export function KeepRunningSwitch({ host }: { host: HostState }) {
   const [busy, run] = useTask();
   if (!host.settings) return null;
   const keepRunning = host.settings.keepRunning;
-  const alone = Boolean(host.background?.inUse);
+  return <Switch icon={AppWindow} label="Keep running when the window closes" hint={KEEP_RUNNING_HINTS[host.background?.inUse ? 'alone' : keepRunning ? 'on' : 'off']} checked={keepRunning} disabled={busy}
+    onChange={next => void run(async () => host.setSettings(await native.updateSettings({ keepRunning: next })))} />;
+}
+
+/** Open at login and Keep running, as Settings and a chat show them. */
+export function StartupSwitches({ host }: { host: HostState }) {
+  if (!host.settings) return null;
   return <>
-    <Switch icon={Power} label="Open at login" hint={alone ? 'Opens the app in the menu bar after you log in. The server runs in the background, so it starts either way.' : 'Starts in the background after you log in, so your other devices can reach the library.'} checked={host.autostart} disabled={busy}
-      onChange={next => void run(async () => { host.setAutostart(await native.setAutostart(next)); })} />
-    <Switch icon={AppWindow} label="Keep running when the window closes" hint={alone ? 'Closing the window leaves the app in the menu bar. Turned off, it quits the app. The server runs in the background either way.' : keepRunning ? 'The server stays available. Quit from the menu bar or system tray. Turned off, closing the window quits the app, and your phones and other devices can\'t reach the library until it\'s opened again.' : 'Closing the window quits the app, so your phones and other devices can\'t reach the library until it\'s opened again.'} checked={keepRunning} disabled={busy}
-      onChange={next => void run(async () => host.setSettings(await native.updateSettings({ keepRunning: next })))} />
+    <OpenAtLoginSwitch host={host} />
+    <KeepRunningSwitch host={host} />
   </>;
 }
 
 const BACKGROUND_HINTS = {
-  off: 'Quitting fn internet stops the server. Turned on, your Mac keeps the server running while the app is closed, so it goes on collecting and your phones can still reach the library. It starts when you log in, and again if it stops.',
-  on: 'Quitting fn internet closes only the app. The server goes on collecting, and your phones can still reach the library. It starts when you log in, and again if it stops.',
-  waiting: 'Your Mac has to allow it first. In System Settings, under Login Items & Extensions, turn on fn internet. Until then, quitting the app stops the server.',
-  failed: "It's on, but it didn't start, so this app is running a server of its own until you quit. Restart the server to try again, or open the log to see why.",
+  off: 'Quitting fn internet stops the server. Turn this on and it keeps collecting and answering your phones after you quit.',
+  on: 'Quitting closes only the app. The server keeps collecting and answering your phones, starts when you log in, and starts again if it stops.',
+  waiting: 'Your Mac has to allow it first: in System Settings, Login Items & Extensions, turn on fn internet.',
+  failed: "It's on but didn't start, so the app is running the server until you quit. Restart the server to try again, or show the log to see why.",
 };
 
 /** Whether the server runs without the app. Only where the system can do that, which is macOS so far. */
@@ -112,7 +142,7 @@ export function BackgroundSwitch({ host }: { host: HostState }) {
   const { state, inUse } = background;
   const hint = state === 'on' && !inUse && server.state === 'running' ? 'failed' : state === 'needs_approval' ? 'waiting' : state;
   return <>
-    <Switch icon={ServerCog} label="Keep the server running in the background" hint={BACKGROUND_HINTS[hint]} checked={state !== 'off'} disabled={busy}
+    <Switch icon={ServerCog} label="Keep the server running after you quit" hint={BACKGROUND_HINTS[hint]} checked={state !== 'off'} disabled={busy}
       onChange={next => void run(async () => {
         const changed = await native.setBackgroundServer(next);
         host.setBackground(changed);

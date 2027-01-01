@@ -112,7 +112,7 @@
 
 <h2 id="keep-the-server-running">Keep the server running after you quit</h2>
 <p>The app comes with a server, which collects your library and answers your phones. Closing the window leaves both running, with the app in the menu bar or tray. Quitting stops the server too, unless you let it run in the background.</p>
-<p>On a Mac with macOS 13 or later, turn on <strong>Settings → Server &amp; About → Keep the server running in the background</strong>. It's off until you do. Once it's on:</p>
+<p>On a Mac with macOS 13 or later, turn on <strong>Settings → Server &amp; About → Keep the server running after you quit</strong>. It's off until you do. Once it's on:</p>
 <ul>
 <li><strong>Quitting closes only the app.</strong> Refreshes, podcast downloads, automations, and backups still run when they're due, and your phones can still reach the library.</li>
 <li><strong>It starts without the app,</strong> when you log in, and again if it stops by itself. After five quick failures in a row it stays stopped, and the app says why when you open it.</li>
@@ -154,7 +154,7 @@
 <p>If the server can't start, the window says why: the port is taken, the library's file is damaged, its disk is full, another program has it open, or its folder can't be read or written. <strong>Try again</strong> starts it again once that's put right, and <strong>Show log</strong> opens the log. When the library itself is the problem, it also lists the newest backups, so you can <a href="operations.html#restore-in-the-app">go back to one</a> from there.</p>
 
 <h3 id="a-server-that-runs-by-itself">A server that runs by itself</h3>
-<p>The packaged server can also run with no app to start it: <code>fn-internet-server --service</code>. On a Mac, <a href="#keep-the-server-running">Keep the server running in the background</a> has the system start it that way. Nothing does on Windows or Linux yet.</p>
+<p>The packaged server can also run with no app to start it: <code>fn-internet-server --service</code>. On a Mac, <a href="#keep-the-server-running">Keep the server running after you quit</a> has the system start it that way. Nothing does on Windows or Linux yet.</p>
 <p>What the shell does for the server it starts, this one does for itself:</p>
 <table>
 <thead><tr><th>Concern</th><th>A server the app started</th><th>A server that runs by itself</th></tr></thead>
