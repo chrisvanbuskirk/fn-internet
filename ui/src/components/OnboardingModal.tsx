@@ -16,6 +16,7 @@ import { PickContentStep } from './onboarding/ContentSteps.tsx';
 import { FinishStep } from './onboarding/FinishStep.tsx';
 import { HelperStep } from './onboarding/HelperStep.tsx';
 import { PeopleStep } from './onboarding/PeopleStep.tsx';
+import { ServerStep } from './onboarding/ServerStep.tsx';
 import { KindIcon, WelcomeIllustration, WizardIcon } from './onboarding/WizardIcons.tsx';
 
 /**
@@ -259,7 +260,7 @@ export function OnboardingModal({
 
   const primaryLabel = (() => {
     if (activeStep === 'welcome') return 'Start';
-    if (activeStep === 'choose') return 'Continue';
+    if (activeStep === 'choose' || activeStep === 'server') return 'Continue';
     if (activeStep === 'helper') return agentReady ? 'Continue' : 'Skip for now';
     if (activeStep === 'finish') {
       if (!finishReady) return 'Open now';
@@ -272,7 +273,9 @@ export function OnboardingModal({
       : 'Skip for now';
   })();
 
-  const primaryDisabled = busyWizard || (activeStep === 'choose' && selectedKinds.length === 0) || (activeStep === 'finish' && !finishReady);
+  // The server step's switch restarts the server, and collecting needs it back.
+  const serverAway = activeStep === 'server' && server.state !== 'running';
+  const primaryDisabled = busyWizard || serverAway || (activeStep === 'choose' && selectedKinds.length === 0) || (activeStep === 'finish' && !finishReady);
 
   return (
     <div ref={rootRef} tabIndex={-1} className="wiz" role="region" aria-label="fn internet setup">
@@ -377,6 +380,8 @@ export function OnboardingModal({
           />
         )}
 
+        {activeStep === 'server' && <ServerStep />}
+
         {activeStep === 'finish' && (
           finishReady
             ? <FinishStep targets={finishTargets} onSourceResolved={removeWizardSourceId} onStatusChange={setFinishDone} />
@@ -407,7 +412,7 @@ export function OnboardingModal({
                 )}
               </div>
               <div className="wiz-tally" aria-live="polite">
-                {busyWizard ? 'Saving your selection…' : stepIndex > 1 ? tallyText : ''}
+                {busyWizard ? 'Saving your selection…' : serverAway && server.state === 'starting' ? 'The server is restarting…' : stepIndex > 1 ? tallyText : ''}
               </div>
             </>
           )}

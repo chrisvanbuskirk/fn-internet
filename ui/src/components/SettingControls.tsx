@@ -82,6 +82,13 @@ export function ColorThemeRows() {
   </>;
 }
 
+export function OpenAtLoginSwitch({ host }: { host: HostState }) {
+  const [busy, run] = useTask();
+  const alone = Boolean(host.background?.inUse);
+  return <Switch icon={Power} label="Open at login" hint={alone ? 'Opens the app in the menu bar after you log in. The server runs in the background, so it starts either way.' : 'Starts in the background after you log in, so your other devices can reach the library.'} checked={host.autostart} disabled={busy}
+    onChange={next => void run(async () => { host.setAutostart(await native.setAutostart(next)); })} />;
+}
+
 /** Open at login and Keep running. Turning Keep running off is what cuts other devices off, so its hint says so while it's on. */
 export function StartupSwitches({ host }: { host: HostState }) {
   const [busy, run] = useTask();
@@ -89,8 +96,7 @@ export function StartupSwitches({ host }: { host: HostState }) {
   const keepRunning = host.settings.keepRunning;
   const alone = Boolean(host.background?.inUse);
   return <>
-    <Switch icon={Power} label="Open at login" hint={alone ? 'Opens the app in the menu bar after you log in. The server runs in the background, so it starts either way.' : 'Starts in the background after you log in, so your other devices can reach the library.'} checked={host.autostart} disabled={busy}
-      onChange={next => void run(async () => { host.setAutostart(await native.setAutostart(next)); })} />
+    <OpenAtLoginSwitch host={host} />
     <Switch icon={AppWindow} label="Keep running when the window closes" hint={alone ? 'Closing the window leaves the app in the menu bar. Turned off, it quits the app. The server runs in the background either way.' : keepRunning ? 'The server stays available. Quit from the menu bar or system tray. Turned off, closing the window quits the app, and your phones and other devices can\'t reach the library until it\'s opened again.' : 'Closing the window quits the app, so your phones and other devices can\'t reach the library until it\'s opened again.'} checked={keepRunning} disabled={busy}
       onChange={next => void run(async () => host.setSettings(await native.updateSettings({ keepRunning: next })))} />
   </>;

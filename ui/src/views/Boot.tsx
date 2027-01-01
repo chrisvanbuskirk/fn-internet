@@ -17,6 +17,13 @@ const FAILURES: Record<string, { title: string; detail: string }> = {
   crashed: { title: 'The server stopped', detail: 'Your library is safe on disk. Try again, and check the log if this keeps happening.' },
 };
 
+/** Why the server isn't running, when it failed. The server's own words come first when it had any. */
+export function serverFailure(server: ServerStatus): { title: string; detail: string } | null {
+  if (server.state !== 'failed') return null;
+  const failure = FAILURES[server.error ?? 'crashed'] ?? FAILURES.crashed!;
+  return { title: failure.title, detail: server.errorDetail || failure.detail };
+}
+
 /** Only database-related failures warrant offering backup recovery; credential or newer-version faults do not. */
 function restoreOffer(server: ServerStatus | null): 'primary' | 'secondary' | 'none' {
   if (!server || server.state !== 'failed') return 'none';
@@ -32,7 +39,7 @@ export function Boot({ server, onChange }: { server: ServerStatus | null; onChan
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [showRestore, setShowRestore] = useState(false);
-  const failure = server?.state === 'failed' ? FAILURES[server.error ?? 'crashed'] ?? FAILURES.crashed! : null;
+  const failure = server ? serverFailure(server) : null;
   const offer = restoreOffer(server);
   const act = async (work: () => Promise<unknown>) => {
     setBusy(true);
@@ -60,7 +67,7 @@ export function Boot({ server, onChange }: { server: ServerStatus | null; onChan
       {failure && (
         <div className="boot-card">
           <h1>{failure.title}</h1>
-          <p>{server?.errorDetail || failure.detail}</p>
+          <p>{failure.detail}</p>
           {server?.error === 'port_in_use' && (
             <form className="inline-form" onSubmit={event => { event.preventDefault(); void act(() => native.updateSettings({ port })); }}>
               <label htmlFor="boot-port">Port</label>

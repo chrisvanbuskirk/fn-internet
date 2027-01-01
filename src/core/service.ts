@@ -202,7 +202,7 @@ const noteInput = z.object({ id: z.string().min(1).max(200).optional(), title: z
 const onboardingStatusSchema = z.enum(['pending', 'in_progress', 'completed', 'skipped']);
 const onboardingKindSchema = z.enum(['websites', 'podcasts', 'youtube', 'people']);
 const onboardingSocialSchema = z.enum(['bluesky', 'mastodon', 'x']);
-const onboardingStepSchema = z.enum(['welcome', 'choose', 'websites', 'podcasts', 'youtube', 'people', 'helper', 'finish', 'agent', 'social-pick', 'social-bluesky', 'social-mastodon', 'social-x', 'agent-chat', 'launch']);
+const onboardingStepSchema = z.enum(['welcome', 'choose', 'websites', 'podcasts', 'youtube', 'people', 'helper', 'server', 'finish', 'agent', 'social-pick', 'social-bluesky', 'social-mastodon', 'social-x', 'agent-chat', 'launch']);
 const onboardingStateSchema = z.object({
   status: onboardingStatusSchema,
   step: onboardingStepSchema.nullable(),
