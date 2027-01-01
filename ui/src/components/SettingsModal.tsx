@@ -10,6 +10,7 @@ import { BlueskyGlyph, MastodonGlyph, XGlyph, YouTubeGlyph } from './glyphs.tsx'
 import { TwoPaneModal } from './TwoPaneModal.tsx';
 import { BlueskyPage, MastodonPage, XPage, YouTubePage } from '../views/ConnectionDetail.tsx';
 import { AgentPane, DevicesPane, GeneralPane, HomePane, LibraryPane, PodcastsPane, ProvidersPane, ServerPane, useHostState } from '../views/Settings.tsx';
+import { serverWords } from './SettingControls.tsx';
 
 function navIcon(id: SettingsSection): ReactNode {
   switch (id) {
@@ -323,7 +324,7 @@ export function SettingsModal({
                         onClick={() => onSelect(item.id)}
                       >
                         <span className="settings-nav-icon" aria-hidden="true">{navIcon(item.id)}</span>
-                        <span className="settings-nav-text">{item.label}</span>
+                        <span className="settings-nav-text">{item.label}{item.id === 'server' && <span className="settings-nav-sub">{serverWords(server.state, host.background).short}</span>}</span>
                         {dot && <span className={`settings-nav-dot is-${dot}`} aria-hidden="true" />}
                       </button>
                     );
