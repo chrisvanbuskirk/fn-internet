@@ -14,21 +14,22 @@ import {
   prevOnboardingStep,
   RUNTIME_FOR_CLI,
 } from '../ui/src/lib/onboarding.ts';
+import { SERVER_RUNS_ON, serverRuns } from '../ui/src/lib/server-runs.ts';
 
 test('onboardingSteps builds the wizard sequence from selectedKinds in canonical order', () => {
   assert.deepEqual(
     onboardingSteps({ selectedKinds: [] }),
-    ['welcome', 'choose', 'helper', 'finish'],
+    ['welcome', 'choose', 'helper', 'server', 'finish'],
   );
 
   assert.deepEqual(
     onboardingSteps({ selectedKinds: ['people', 'websites'] }),
-    ['welcome', 'choose', 'websites', 'people', 'helper', 'finish'],
+    ['welcome', 'choose', 'websites', 'people', 'helper', 'server', 'finish'],
   );
 
   assert.deepEqual(
     onboardingSteps({ selectedKinds: ['youtube', 'podcasts', 'websites', 'people'] }),
-    ['welcome', 'choose', 'websites', 'podcasts', 'youtube', 'people', 'helper', 'finish'],
+    ['welcome', 'choose', 'websites', 'podcasts', 'youtube', 'people', 'helper', 'server', 'finish'],
   );
 });
 
@@ -39,7 +40,10 @@ test('step navigation and clamping handle deselected kinds and legacy step IDs s
   assert.equal(nextOnboardingStep('choose', ctx), 'websites');
   assert.equal(nextOnboardingStep('websites', ctx), 'people');
   assert.equal(nextOnboardingStep('people', ctx), 'helper');
-  assert.equal(nextOnboardingStep('helper', ctx), 'finish');
+  // Before collecting, because the background switch there restarts the server.
+  assert.equal(nextOnboardingStep('helper', ctx), 'server');
+  assert.equal(nextOnboardingStep('server', ctx), 'finish');
+  assert.equal(clampOnboardingStep('server', ctx), 'server');
   assert.equal(nextOnboardingStep('finish', ctx), null);
 
   assert.equal(clampOnboardingStep('podcasts', ctx), 'choose');
@@ -233,4 +237,19 @@ test('isWizardCreatedSource admits only affirmatively created sources into wizar
   assert.equal(isWizardCreatedSource({ created: true }), true);
   assert.equal(isWizardCreatedSource({}), false, 'missing created flag from an older server must fail closed');
   assert.equal(isWizardCreatedSource({ created: false }), false);
+});
+
+test('serverRuns says what goes on and what stops, for each way the switches can be', () => {
+  const goes = options => serverRuns({ background: false, keepRunning: true, autostart: false, mac: true, ...options }).map(run => `${run.id} ${run.goes}`);
+  assert.deepEqual(goes({}), ['window on', 'quit stops', 'login stops']);
+  assert.deepEqual(goes({ autostart: true }), ['window on', 'quit stops', 'login back']);
+  assert.deepEqual(goes({ keepRunning: false }), ['window stops', 'quit stops', 'login stops']);
+  // A server the system runs needs neither the window nor the app.
+  assert.deepEqual(goes({ background: true, keepRunning: false }), ['window on', 'quit on', 'login back']);
+
+  const words = options => serverRuns({ background: false, keepRunning: true, autostart: true, mac: true, ...options }).map(run => run.then).join(' ');
+  assert.match(words({}), /menu bar/);
+  assert.match(words({ mac: false }), /system tray/);
+  assert.doesNotMatch(words({ mac: false }), /menu bar/);
+  for (const run of serverRuns({ background: true, keepRunning: true, autostart: false, mac: true })) assert.ok(SERVER_RUNS_ON[run.goes]);
 });

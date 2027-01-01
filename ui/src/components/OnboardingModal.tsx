@@ -16,6 +16,7 @@ import { PickContentStep } from './onboarding/ContentSteps.tsx';
 import { FinishStep } from './onboarding/FinishStep.tsx';
 import { HelperStep } from './onboarding/HelperStep.tsx';
 import { PeopleStep } from './onboarding/PeopleStep.tsx';
+import { ServerStep } from './onboarding/ServerStep.tsx';
 import { KindIcon, WelcomeIllustration, WizardIcon } from './onboarding/WizardIcons.tsx';
 
 /**
@@ -257,9 +258,13 @@ export function OnboardingModal({
 
   const allPicksResolved = finishDone && wizardSourceIds.length === 0;
 
+  // The server step's switch restarts the server, and collecting needs it back.
+  const serverAway = activeStep === 'server' && server.state !== 'running';
+
   const primaryLabel = (() => {
+    if (serverAway && server.state === 'starting') return 'Restarting…';
     if (activeStep === 'welcome') return 'Start';
-    if (activeStep === 'choose') return 'Continue';
+    if (activeStep === 'choose' || activeStep === 'server') return 'Continue';
     if (activeStep === 'helper') return agentReady ? 'Continue' : 'Skip for now';
     if (activeStep === 'finish') {
       if (!finishReady) return 'Open now';
@@ -272,7 +277,7 @@ export function OnboardingModal({
       : 'Skip for now';
   })();
 
-  const primaryDisabled = busyWizard || (activeStep === 'choose' && selectedKinds.length === 0) || (activeStep === 'finish' && !finishReady);
+  const primaryDisabled = busyWizard || serverAway || (activeStep === 'choose' && selectedKinds.length === 0) || (activeStep === 'finish' && !finishReady);
 
   return (
     <div ref={rootRef} tabIndex={-1} className="wiz" role="region" aria-label="fn internet setup">
@@ -376,6 +381,8 @@ export function OnboardingModal({
             onChanged={onContentChanged}
           />
         )}
+
+        {activeStep === 'server' && <ServerStep />}
 
         {activeStep === 'finish' && (
           finishReady
