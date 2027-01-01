@@ -21,6 +21,7 @@ export { useHostState, type HostState } from '../components/SettingControls.tsx'
 import { KeepEditor } from '../components/KeepEditor.tsx';
 import { PodcastLibrarySettings } from '../components/PodcastLibrary.tsx';
 import { ReadAloudSettings } from '../components/ReadAloudSettings.tsx';
+import { ServerRuns } from '../components/ServerRuns.tsx';
 import { VoiceInputSettings } from '../components/VoiceInputSettings.tsx';
 import { backupKind, ConfirmRestore, OlderBackupsRow, rememberRestored, RestoreList } from '../components/RestoreBackup.tsx';
 import { QrCode } from '../components/QrCode.tsx';
@@ -836,6 +837,7 @@ export function ServerPane({ host }: { host: HostState }) {
           <BackgroundSwitch host={host} />
         </Section>
       )}
+      <ServerRuns host={host} />
       <KeysSection host={host} />
       <AboutSection version={server.version} />
       <Section title="Port & log">
