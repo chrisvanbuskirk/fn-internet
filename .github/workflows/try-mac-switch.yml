@@ -50,15 +50,22 @@ jobs:
           set +e
           A="/Applications/fn internet.app"; X="$A/Contents/MacOS/fn-internet"; U=http://127.0.0.1:4317/api/v1
           cat > hold.py <<'S'
-          import http.client, socket, sys, time
-          if sys.argv[1] == "silent":
-              kept = socket.create_connection(("127.0.0.1", 4317)); time.sleep(40)
+          import socket, threading, time, sys
+          # Like a browser: requests that take 0.4 s, each answered and its connection then left open and quiet.
+          port = int(sys.argv[1]) if len(sys.argv) > 1 else 4317
           end = time.time() + 40
-          while time.time() < end:
-              try:
-                  c = http.client.HTTPConnection("127.0.0.1", 4317, timeout=20)
-                  while time.time() < end: c.request("GET", "/api/v1/status"); c.getresponse().read()
-              except Exception: time.sleep(0.5)
+          body = b'{"status":"in_progress","step":"server","selectedKinds":["websites"]}'
+          kept = []
+          def one(i):
+              time.sleep(i * 0.1)
+              while time.time() < end:
+                  try:
+                      s = socket.create_connection(("127.0.0.1", port), 3); s.settimeout(10); kept.append(s)
+                      s.sendall(b"PATCH /api/v1/onboarding HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nX-Fn-Internet: 1\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n" % (port, len(body)) + body[:4])
+                      time.sleep(0.4); s.sendall(body[4:]); got = s.recv(65536)
+                      if i == 0 and len(kept) < 6: print(got.split(b"\r\n")[0], b"close" in got.lower(), flush=True)
+                  except OSError: time.sleep(0.2)
+          for i in range(4): threading.Thread(target=one, args=(i,)).start()
           S
           cat > watch.swift <<'S'
           import ApplicationServices
@@ -98,11 +105,11 @@ jobs:
             echo "==== $1"; open "$A"; up
             curl -s -X PATCH -H 'X-Fn-Internet: 1' -H 'content-type: application/json' -d '{"status":"in_progress","step":"server","selectedKinds":["websites"]}' $U/onboarding | cut -c1-120; echo
             osascript -e 'tell application "fn internet" to quit'; away; sleep 1; open "$A"; up; sleep 4; curl -s $U/server | cut -c1-90; echo
-            for way in silent busy; do for to in on off; do
-              python3 hold.py $way & H=$!; sleep 1; echo "-- $1, $to, $way connection"; ./watch "$1-$way-$to"; "$X" --background-server status; kill $H; wait $H 2>/dev/null; up; sleep 1
+            for way in answering; do for to in on off; do
+              python3 hold.py & H=$!; sleep 1; echo "-- $1, $to, $way connection"; ./watch "$1-$way-$to"; "$X" --background-server status; kill $H; wait $H 2>/dev/null; up; sleep 1
             done; done
-            python3 hold.py silent & H=$!; sleep 1; S=$(date +%s); osascript -e 'tell application "fn internet" to quit'; away; while pgrep -f fn-internet-server >/dev/null; do sleep 0.1; [ $(( $(date +%s) - S )) -gt 20 ] && break; done; echo "-- $1, quit took $(( $(date +%s) - S )) s"; kill $H
-            shot "$1-silent-on"
+            python3 hold.py & H=$!; sleep 1; S=$(date +%s); osascript -e 'tell application "fn internet" to quit'; away; while pgrep -f fn-internet-server >/dev/null; do sleep 0.1; [ $(( $(date +%s) - S )) -gt 20 ] && break; done; echo "-- $1, quit took $(( $(date +%s) - S )) s"; kill $H
+            shot "$1-answering-on"; shot "$1-answering-off"
           }
           ditto "built/fn internet.app" "$A"; codesign --force --sign - "$A/Contents/MacOS/fn-internet-server"; codesign --force --sign - "$A"
           try branch
