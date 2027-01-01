@@ -1,5 +1,5 @@
-import { Children, cloneElement, isValidElement, useId, type ComponentType, type FormEvent, type MouseEvent, type ReactElement, type ReactNode } from 'react';
-import { ArrowUpRight, ChevronRight } from 'lucide-react';
+import { Children, cloneElement, isValidElement, useId, useState, type ComponentType, type FormEvent, type MouseEvent, type ReactElement, type ReactNode } from 'react';
+import { ArrowUpRight, ChevronRight, Info } from 'lucide-react';
 import { safeLink } from '../lib/links.ts';
 
 /**
@@ -40,18 +40,46 @@ export function described(control: ReactNode, hintId: string | undefined): React
 }
 
 /**
+ * The rest of what a row has to say, behind a small ⓘ at the end of its line, as Rex's settings do: the line says what
+ * the setting does, and this holds what fewer people need, such as what else a change restarts. It opens in the row, so
+ * it reads in order and needs no pointer. A click on it never reaches the switch or label around it.
+ */
+/** A line with the ⓘ after it, kept apart so the button's name isn't read as part of the line. */
+export function withToggle(line: ReactNode, toggle: ReactNode): ReactNode {
+  return toggle ? <span className="form-line">{line}{toggle}</span> : line;
+}
+
+export function useMore(more: ReactNode | undefined, about: ReactNode): { toggle: ReactNode; text: ReactNode } {
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  if (!more) return { toggle: null, text: null };
+  const name = typeof about === 'string' ? about : 'this';
+  return {
+    toggle: (
+      <button type="button" className="form-more" aria-expanded={open} aria-controls={id} aria-label={`More about ${name}`} title={open ? 'Less' : 'More'}
+        onClick={event => { event.preventDefault(); event.stopPropagation(); setOpen(shown => !shown); }}>
+        <Info size={13} strokeWidth={1.9} aria-hidden="true" />
+      </button>
+    ),
+    text: <span id={id} className="hint form-more-text" hidden={!open}>{more}</span>,
+  };
+}
+
+/**
  * A label on the leading side and its control or value on the trailing side. `htmlFor` makes the label name the control.
  * `stacked` puts a long control under its label, the whole width of the row.
  */
-export function Row({ label, hint, htmlFor, stacked, icon, children }: { label: ReactNode; hint?: ReactNode; htmlFor?: string; stacked?: boolean; icon?: RowIcon; children?: ReactNode }) {
+export function Row({ label, hint, more, htmlFor, stacked, icon, children }: { label: ReactNode; hint?: ReactNode; more?: ReactNode; htmlFor?: string; stacked?: boolean; icon?: RowIcon; children?: ReactNode }) {
   const hintId = useId();
   const shown = children !== undefined && children !== null && children !== false;
+  const { toggle, text } = useMore(more, label);
   return (
     <div className={iconic(`form-row${stacked ? ' is-stacked' : ''}`, icon)}>
       <div className="form-label">
         {icon && <Glyph icon={icon} />}
-        {htmlFor ? <label htmlFor={htmlFor}>{label}</label> : <span>{label}</span>}
-        {hint && <span className="hint" id={hintId}>{hint}</span>}
+        {withToggle(htmlFor ? <label htmlFor={htmlFor}>{label}</label> : <span>{label}</span>, !hint && toggle)}
+        {hint && withToggle(<span className="hint" id={hintId}>{hint}</span>, toggle)}
+        {text}
       </div>
       {shown && <div className="form-value">{htmlFor && hint ? described(children, hintId) : children}</div>}
     </div>
@@ -62,11 +90,12 @@ export function Row({ label, hint, htmlFor, stacked, icon, children }: { label: 
  * What something is doing, as the first row of its group: a dot, then a line of words.
  * `aligned` puts the dot where the other rows' icons are, for a group whose rows have them.
  */
-export function StatusRow({ state, children, hint, aligned }: { state: 'on' | 'off' | 'problem'; children: ReactNode; hint?: ReactNode; aligned?: boolean }) {
+export function StatusRow({ state, children, hint, more, aligned }: { state: 'on' | 'off' | 'problem'; children: ReactNode; hint?: ReactNode; more?: ReactNode; aligned?: boolean }) {
+  const { toggle, text } = useMore(more, children);
   return (
     <div className={iconic(`form-status is-${state}`, aligned)}>
       <span className="form-dot" aria-hidden="true" />
-      <div className="form-label"><span>{children}</span>{hint && <span className="hint">{hint}</span>}</div>
+      <div className="form-label">{withToggle(<span>{children}</span>, !hint && toggle)}{hint && withToggle(<span className="hint">{hint}</span>, toggle)}{text}</div>
     </div>
   );
 }

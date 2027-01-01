@@ -227,7 +227,7 @@ export function AgentClisPanel() {
           </button>
         </div>
       ) : undefined}
-      footer="Claude Code, Codex, and Grok Build run the on-board agent with their own sign-in (or an Anthropic API key for Claude Code). fn internet never handles your provider login."
+      footer="Each runs the agent with its own sign-in, or Claude Code with an Anthropic API key. fn internet never handles the sign-in."
     >
       {server.state !== 'running' && <p className="hint">Waiting for the local server…</p>}
       {server.state === 'running' && !report && <p className="hint">Checking installed agent CLIs…</p>}
@@ -499,7 +499,7 @@ export function LocalModelPanel() {
     <Section
       id="settings-local-model"
       title="Local or Tailscale model"
-      footer="Connect any OpenAI-compatible server on this computer, your local network, or your Tailscale tailnet. Public internet addresses are refused, and non-loopback servers require https://. Requests go only to your configured server."
+      footer="A server on this computer, your local network, or your tailnet. Requests go only to that server. Public internet addresses are refused, and any server not on this computer needs https://."
     >
       {server.state !== 'running' && <p className="hint">Waiting for the local server…</p>}
       {server.state === 'running' && unavailable && <p className="hint">Local model servers can only be configured on the computer running fn internet.</p>}
