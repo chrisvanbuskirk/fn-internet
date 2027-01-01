@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { RotateCw } from 'lucide-react';
 import { useAgentBusy } from '../../lib/agent.ts';
 import { api } from '../../lib/api.ts';
 import { useApp, useTask } from '../../lib/context.ts';
@@ -8,7 +9,7 @@ import type { Schedules } from '../../lib/types.ts';
 import { serverFailure } from '../../views/Boot.tsx';
 import { ServerRuns } from '../ServerRuns.tsx';
 import { BackgroundSwitch, OpenAtLoginSwitch, useHostState } from '../SettingControls.tsx';
-import { Section } from '../form.tsx';
+import { ActionRow, Section } from '../form.tsx';
 import { WizardIcon } from './WizardIcons.tsx';
 
 const AND = new Intl.ListFormat('en', { type: 'conjunction' });
@@ -30,6 +31,8 @@ export function ServerStep() {
     return () => { active = false; };
   }, [epoch, server.state]);
   const failure = serverFailure(server);
+  // What the switch's own hint says to do about it.
+  const didNotStart = server.state === 'running' && host.background?.state === 'on' && !host.background.inUse;
   const canRunAlone = host.background !== null && host.background.state !== 'unavailable';
 
   return (
@@ -55,6 +58,7 @@ export function ServerStep() {
         <div className="wiz-server">
           <Section footer={answering && canRunAlone ? 'Your helper is still answering. Changing the first switch restarts the server, which ends that answer.' : undefined}>
             {canRunAlone && <BackgroundSwitch host={host} />}
+            {didNotStart && <ActionRow icon={RotateCw} disabled={starting} onClick={() => void start(native.restartServer)}>Restart the server</ActionRow>}
             <OpenAtLoginSwitch host={host} />
           </Section>
           <ServerRuns host={host} />

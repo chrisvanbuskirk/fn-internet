@@ -45,7 +45,7 @@ jobs:
       - run: mkdir built && tar -xf built.tar -C built
       - name: The switch itself
         shell: bash
-        timeout-minutes: 5
+        timeout-minutes: 14
         run: |
           set +e
           A="/Applications/fn internet.app"; X="$A/Contents/MacOS/fn-internet"; U=http://127.0.0.1:4317/api/v1
@@ -88,13 +88,13 @@ jobs:
           let t0 = Date(); var last = ""
           if let e = find(root) { print("press", AXUIElementPerformAction(e, kAXPressAction as CFString).rawValue) }
           func button(_ e: AXUIElement) -> AXUIElement? {
-            if attr(e, kAXRoleAttribute) as? String == "AXButton", [kAXTitleAttribute, kAXDescriptionAttribute].contains(where: { attr(e, $0) as? String == "Continue" }) { return e }
+            if attr(e, kAXRoleAttribute) as? String == "AXButton", [kAXTitleAttribute, kAXDescriptionAttribute].contains(where: { ["Continue", "Restarting…"].contains(attr(e, $0) as? String ?? "") }) { return e }
             for c in attr(e, kAXChildrenAttribute) as? [AXUIElement] ?? [] { if let f = button(c) { return f } }
             return nil
           }
           let go = button(root)
           while Date().timeIntervalSince(t0) < 20 {
-            let now = "enabled \(go.flatMap { attr($0, kAXEnabledAttribute) as? Bool }.map(String.init) ?? "?")"
+            let now = "\(go.flatMap { attr($0, kAXTitleAttribute) as? String } ?? "") enabled \(go.flatMap { attr($0, kAXEnabledAttribute) as? Bool }.map(String.init) ?? "?")"
             if now != last { print(String(format: "%.1f", Date().timeIntervalSince(t0)), now); last = now }
             usleep(100_000)
           }
@@ -102,6 +102,9 @@ jobs:
           swiftc watch.swift -o watch
           log stream --predicate 'process == "launchd" AND eventMessage CONTAINS "fninternet"' --style compact > /tmp/l.log & L=$!
           date; ./watch "Keep the server running"; who "on"; ./watch "Keep the server running"; who "off"; ./watch "Keep the server running"; who "on"; shot again; kill $L
+          date; for i in $(seq 1 28); do S=$("$X" --background-server status); echo "$(date +%T) $S"; echo "$S" | grep -q '"stuck":true' || break; sleep 20; done
+          ps -axo pid=,ppid=,args= | grep '[f]n-internet-server' | cut -c1-120
+          osascript -e 'tell application "fn internet" to quit'; sleep 6; who "quit"; curl -s -m 2 -o /dev/null -w 'server %{http_code}\n' $U/server
           grep -v "^Filter" /tmp/l.log | cut -c12-220 | head -40
           tail -8 ~/Library/Logs/com.fninternet.desktop/server.log
           "$X" --background-server off

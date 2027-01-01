@@ -258,7 +258,11 @@ export function OnboardingModal({
 
   const allPicksResolved = finishDone && wizardSourceIds.length === 0;
 
+  // The server step's switch restarts the server, and collecting needs it back.
+  const serverAway = activeStep === 'server' && server.state !== 'running';
+
   const primaryLabel = (() => {
+    if (serverAway && server.state === 'starting') return 'Restarting…';
     if (activeStep === 'welcome') return 'Start';
     if (activeStep === 'choose' || activeStep === 'server') return 'Continue';
     if (activeStep === 'helper') return agentReady ? 'Continue' : 'Skip for now';
@@ -273,8 +277,6 @@ export function OnboardingModal({
       : 'Skip for now';
   })();
 
-  // The server step's switch restarts the server, and collecting needs it back.
-  const serverAway = activeStep === 'server' && server.state !== 'running';
   const primaryDisabled = busyWizard || serverAway || (activeStep === 'choose' && selectedKinds.length === 0) || (activeStep === 'finish' && !finishReady);
 
   return (
@@ -412,7 +414,7 @@ export function OnboardingModal({
                 )}
               </div>
               <div className="wiz-tally" aria-live="polite">
-                {busyWizard ? 'Saving your selection…' : serverAway && server.state === 'starting' ? 'The server is restarting…' : stepIndex > 1 ? tallyText : ''}
+                {busyWizard ? 'Saving your selection…' : stepIndex > 1 ? tallyText : ''}
               </div>
             </>
           )}
