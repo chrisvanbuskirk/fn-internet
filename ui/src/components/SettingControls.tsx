@@ -139,7 +139,7 @@ const BACKGROUND_WORKING = {
   off: "Restarting the server so it stops when you quit. It takes a few seconds, and your phones can't reach it until then.",
 };
 
-/** Whether the server runs without the app. Only where the system can do that, which Linux can't yet. */
+/** Whether the server runs without the app. Only where the system can do that. */
 export function BackgroundSwitch({ host }: { host: HostState }) {
   const { announce, server } = useApp();
   const [opening, open] = useTask();

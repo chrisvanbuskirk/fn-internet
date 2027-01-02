@@ -363,6 +363,9 @@ impl ServerManager {
         let version = self.app.package_info().version.to_string();
         let found = self.look(&version);
         if let Found::Ours(server, events) = found {
+            if self.paths.service {
+                service::settle();
+            }
             self.follow((server, events), settings, generation);
         } else if self.service() == Service::On {
             self.start_service(found, settings, generation);

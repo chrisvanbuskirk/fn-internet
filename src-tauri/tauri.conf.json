@@ -93,13 +93,15 @@
         "depends": [
           "libayatana-appindicator3-1",
           "libasound2"
-        ]
+        ],
+        "preRemoveScript": "before-remove.sh"
       },
       "rpm": {
         "depends": [
           "libappindicator-gtk3",
           "alsa-lib"
-        ]
+        ],
+        "preRemoveScript": "before-remove.sh"
       }
     }
   },

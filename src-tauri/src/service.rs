@@ -1,7 +1,7 @@
 //! The server as a background service: the system starts it at login, and again if it stops, with or without this app.
-//! On macOS that's a launch agent inside the app (`LaunchAgent.plist`) that SMAppService registers, and on Windows a task
-//! that Task Scheduler runs at sign-in (`service_windows.rs`). Linux has none yet. Whether it's on is only ever asked of the
-//! system, because the person can also turn it off there.
+//! On macOS that's a launch agent inside the app (`LaunchAgent.plist`) that SMAppService registers, on Windows a task that
+//! Task Scheduler runs at sign-in (`service_windows.rs`), and on Linux a systemd user service (`service_linux.rs`). Whether
+//! it's on is only ever asked of the system, because the person can also turn it off there.
 use serde::Serialize;
 use std::process::Child;
 use std::thread;
@@ -9,6 +9,10 @@ use std::time::Duration;
 
 #[cfg(windows)]
 #[path = "service_windows.rs"]
+mod system;
+
+#[cfg(not(any(target_os = "macos", windows)))]
+#[path = "service_linux.rs"]
 mod system;
 
 /// The launch agent's name, which starts with the app's own identifier.
@@ -35,7 +39,7 @@ pub fn state() -> Service {
     system::state()
 }
 
-/// macOS starts the server as soon as this works, and Windows once it's asked to. The answer can also be that the person has
+/// macOS starts the server as soon as this works, and the others once they're asked to. The answer can also be that the person has
 /// to allow it first.
 pub fn turn_on() -> Result<Service, String> {
     let asked = system::register();
@@ -58,8 +62,7 @@ pub fn turn_off() -> Result<Service, String> {
     }
 }
 
-/// The system being asked to start it. On macOS a program does the asking, and it may not be done yet.
-#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
+/// The system being asked to start it. On macOS and Linux a program does the asking, and it may not be done yet.
 pub struct Asked(Option<Child>);
 
 impl Asked {
@@ -73,10 +76,17 @@ impl Asked {
 /// to one that's running. Nothing comes back when the system couldn't even be asked.
 pub fn start() -> Option<Asked> {
     // Apple's own words are that an app has to do this again once it's been updated, or its service may not start. On
-    // Windows it puts right a task that leads to where the app was before. It changes nothing for one that's on, and doesn't
+    // Windows and Linux it puts right one that leads to where the app was before. It changes nothing for one that's on, and doesn't
     // turn on one that the person turned off.
     let _ = system::register();
     system::start().map_err(|error| eprintln!("Could not ask the system for the background server: {error}")).ok()
+}
+
+/// Has the service lead to this copy of the app, for when its server is already running and nothing has to start it. Only
+/// Linux needs that: the others know the app by more than where it is, or have an installer that puts it in its place.
+pub fn settle() {
+    #[cfg(not(any(target_os = "macos", windows)))]
+    system::settle();
 }
 
 /// Whether the system has it on and can't even start the program, which it goes on trying every few seconds. For a minute or
@@ -114,20 +124,19 @@ pub fn open_approval() {
     system::open_approval();
 }
 
-/// `fn-internet --background-server on|off|status`, for a computer with no screen and for scripts/check-mac-background.mjs
-/// and scripts/check-windows-background.mjs. It opens no window, and says what the service is now. Windows has three more:
-/// `run` is what the task itself runs, and the installer (`installer-hooks.nsh`) uses `stop` and `start` around a new version.
-#[cfg(any(target_os = "macos", windows))]
+/// `fn-internet --background-server on|off|status`, for a computer with no screen and for the scripts that check this on each
+/// system, `scripts/check-*-background.mjs`. It opens no window, and says what the service is now. `run` is what Task
+/// Scheduler and systemd run, and the Windows installer (`installer-hooks.nsh`) uses `stop` and `start` around a new version.
 pub fn command(arguments: &[String]) -> Option<i32> {
     let asked = arguments.iter().position(|argument| argument == "--background-server").map(|at| arguments.get(at + 1).map(String::as_str))?;
     let answer = match asked {
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
         Some("on") => turn_on(),
-        #[cfg(windows)]
+        #[cfg(not(target_os = "macos"))]
         Some("on") => turn_on().inspect(|_| drop(start())),
         Some("off") => turn_off(),
         Some("status") => Ok(state()),
-        #[cfg(windows)]
+        #[cfg(not(target_os = "macos"))]
         Some("run") => return Some(system::run()),
         #[cfg(windows)]
         Some("stop") => {
@@ -227,35 +236,6 @@ mod system {
         let target = format!("gui/{}/{LABEL}", unsafe { libc::getuid() });
         let asking = Command::new("/bin/launchctl").args(["kickstart", &target]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
         asking.map(|child| Asked(Some(child))).map_err(|error| error.to_string())
-    }
-}
-
-#[cfg(not(any(target_os = "macos", windows)))]
-mod system {
-    use super::{Asked, Service};
-
-    const NOT_HERE: &str = "This system can't do that yet.";
-
-    pub fn state() -> Service {
-        Service::Unavailable
-    }
-
-    pub fn register() -> Result<(), String> {
-        Err(NOT_HERE.into())
-    }
-
-    pub fn unregister() -> Result<(), String> {
-        Err(NOT_HERE.into())
-    }
-
-    pub fn open_approval() {}
-
-    pub fn last_end() -> Option<String> {
-        None
-    }
-
-    pub fn start() -> Result<Asked, String> {
-        Err(NOT_HERE.into())
     }
 }
 
