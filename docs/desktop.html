@@ -112,16 +112,17 @@
 
 <h2 id="keep-the-server-running">Keep the server running after you quit</h2>
 <p>The app comes with a server, which collects your library and answers your phones. Closing the window leaves both running, with the app in the menu bar or tray. Quitting stops the server too, unless you let it run in the background. Under <strong>What happens when you…</strong> in <strong>Server &amp; About</strong>, three lines say what the server does when you close the window, quit, or log out, with your switches as they are now, and they change as you change the switches.</p>
-<p>On a Mac with macOS 13 or later, turn on <strong>Settings → Server &amp; About → Keep the server running after you quit</strong>. It's off until you do. Turning it on or off restarts the server, so the switch shows that it's working until the server is back. Once it's on:</p>
+<p>On Windows, or on a Mac with macOS 13 or later, turn on <strong>Settings → Server &amp; About → Keep the server running after you quit</strong>. It's off until you do. Turning it on or off restarts the server, so the switch shows that it's working until the server is back. Once it's on:</p>
 <ul>
 <li><strong>Quitting closes only the app.</strong> Refreshes, podcast downloads, automations, and backups still run when they're due, and your phones can still reach the library.</li>
 <li><strong>It starts without the app,</strong> when you log in, and again if it stops by itself. After five quick failures in a row it stays stopped, and the app says why when you open it.</li>
-<li><strong>To stop it,</strong> choose <strong>Stop the server…</strong> at the top of <strong>Server &amp; About</strong>, beside what the server is doing, or <strong>Stop Server</strong> in the menu bar. Settings says first what stopping cuts off. It stays stopped until you start it there, open fn internet, or log in again.</li>
+<li><strong>To stop it,</strong> choose <strong>Stop the server…</strong> at the top of <strong>Server &amp; About</strong>, beside what the server is doing, or <strong>Stop Server</strong> in the menu bar or tray. Settings says first what stopping cuts off. It stays stopped until you start it there, open fn internet, or log in again.</li>
 <li><strong>Some things wait for the app.</strong> Notices about new episodes show when it's open, and so do requests from a new device to sign in.</li>
-<li><strong>Your Mac still has to be awake.</strong> Nothing runs while it sleeps. A refresh it slept through runs once when it wakes.</li>
+<li><strong>Your computer still has to be awake, with you logged in.</strong> Nothing runs while it sleeps or after you log out. A refresh it slept through runs once when it wakes.</li>
 <li><strong>macOS lists it</strong> under fn internet in <strong>System Settings → General → Login Items &amp; Extensions</strong>. If it's turned off there, macOS won't start it, and the app's setting says so and opens that page.</li>
+<li><strong>Windows lists it</strong> in <strong>Task Scheduler</strong>, as <strong>fn internet server</strong> and your account's identifier. It needs no administrator, and it's only for you: other people on the computer turn on their own.</li>
 </ul>
-<p>Turn it off before you delete the app, so your Mac doesn't go on looking for a server that's gone. Windows and Linux don't have this yet, so quitting stops the server there.</p>
+<p>On a Mac, turn it off before you delete the app, so your Mac doesn't go on looking for a server that's gone. On Windows, uninstalling the app does that for you. Linux doesn't have this yet, so quitting stops the server there.</p>
 
 <h2 id="feed-subscriptions">Move subscriptions with OPML</h2>
 <p>Open <strong>Connections → Import / Export OPML</strong> on the computer that holds your library. Choose an OPML file from another reader or podcast app, then click <strong>Import feeds</strong>. The app checks new addresses one at a time over public HTTPS. The feed itself tells the app whether to add it to Websites or Podcasts. A new subscription keeps the name from your file, or uses the feed title if there is none. The next refresh collects its items. The results show what was added, already present, or skipped. You can stop after the current feed and import the file again later.</p>
@@ -135,7 +136,7 @@
 <h2 id="what-the-shell-owns">What the shell owns</h2>
 <table>
 <thead><tr><th>Concern</th><th>Behavior</th></tr></thead>
-<tbody><tr><td>Server lifetime</td><td>Starts with the app. The server exits when the shell's pipe closes, on every platform and even after a shell crash. A crash restarts it up to five times with increasing delays; a busy port waits for a decision. With the background server on, macOS starts it instead and the app joins it, so quitting the app leaves it running. See <a href="#a-server-that-runs-by-itself">a server that runs by itself</a>.</td></tr>
+<tbody><tr><td>Server lifetime</td><td>Starts with the app. The server exits when the shell's pipe closes, on every platform and even after a shell crash. A crash restarts it up to five times with increasing delays; a busy port waits for a decision. With the background server on, the system starts it instead and the app joins it, so quitting the app leaves it running. See <a href="#a-server-that-runs-by-itself">a server that runs by itself</a>.</td></tr>
 <tr><td>One instance</td><td>A second launch focuses the existing window, since one library has one server.</td></tr>
 <tr><td>One server per library</td><td>A server holds a lock in the library folder for as long as it runs, whatever port it uses. Another one waits up to 10 seconds, in case the first is closing, and then says which version is running and on which port, and stops. The system drops the lock when the server ends, even after a crash, so nothing needs cleaning up. The CLI and MCP clients don't take it, and work beside the server as before. A server from before this doesn't take it either, so an old copy on another port isn't noticed.</td></tr>
 <tr><td>Closing the window</td><td>The server keeps running and the app stays in the menu bar or tray. Quit from there. With no tray available, or with <strong>Keep running when the window closes</strong> off, closing the window quits.</td></tr>
@@ -154,20 +155,21 @@
 <p>If the server can't start, the window says why: the port is taken, the library's file is damaged, its disk is full, another program has it open, or its folder can't be read or written. <strong>Try again</strong> starts it again once that's put right, and <strong>Show log</strong> opens the log. When the library itself is the problem, it also lists the newest backups, so you can <a href="operations.html#restore-in-the-app">go back to one</a> from there.</p>
 
 <h3 id="a-server-that-runs-by-itself">A server that runs by itself</h3>
-<p>The packaged server can also run with no app to start it: <code>fn-internet-server --service</code>. On a Mac, <a href="#keep-the-server-running">Keep the server running after you quit</a> has the system start it that way. Nothing does on Windows or Linux yet.</p>
+<p>The packaged server can also run with no app to start it: <code>fn-internet-server --service</code>. On macOS and Windows, <a href="#keep-the-server-running">Keep the server running after you quit</a> has the system start it that way. Nothing does on Linux yet.</p>
 <p>What the shell does for the server it starts, this one does for itself:</p>
 <table>
 <thead><tr><th>Concern</th><th>A server the app started</th><th>A server that runs by itself</th></tr></thead>
 <tbody><tr><td>Choices</td><td>The shell passes them as arguments</td><td>It reads the app's own <code>desktop-settings.json</code> once, when it starts, and never writes it. Arguments it was given itself win. If the file is damaged, it uses what a new app starts with, as the app does.</td></tr>
 <tr><td>Log</td><td>The shell opens <code>server.log</code> for it</td><td>It writes the same <code>server.log</code>, with a line when it starts and when it's asked to stop</td></tr>
-<tr><td>How it's doing</td><td>Events on a private pipe</td><td>The same events on <code>server.sock</code>, beside the settings, in a folder and a file only your account can open. <code>server-status.json</code> says how it last was, and why it couldn't start, for when nobody answers there. It never holds the agent token.</td></tr>
+<tr><td>How it's doing</td><td>Events on a private pipe</td><td>The same events on <code>server.sock</code>, beside the settings, in a folder and a file only your account can open. Windows has <a href="#the-door-on-windows">a door</a> instead. <code>server-status.json</code> says how it last was, and why it couldn't start, for when nobody answers there. It never holds the agent token.</td></tr>
 <tr><td>Phones</td><td>The shell announces the shared address every 30 seconds</td><td>The server does, with the same checks</td></tr>
 <tr><td>New podcast episodes</td><td>The shell shows the notice</td><td>The notice waits in the library until the app is open to show it</td></tr>
 <tr><td>Stopping</td><td>When the pipe closes</td><td>When it gets <code>SIGTERM</code>, or the app asks it to on the socket. Closing the app doesn't stop it.</td></tr>
 <tr><td>After a crash</td><td>The shell starts it again</td><td>The system does. A server that finds five quick crashes before it, by what they left in <code>server-status.json</code>, says so and doesn't start.</td></tr>
 </tbody>
 </table>
-<p>When the app opens, it looks at the socket first, and joins a server of its own version on its own library. Otherwise it has the system start the background server, if that's on, and joins it. With it off, the app starts its own. An app launched with <code>FN_INTERNET_PORT</code> or <code>FN_INTERNET_NO_REFRESH</code> does neither of the first two. Restarting the server, changing a setting that needs a restart, restoring a backup, and installing an update ask a joined server to stop first, and what comes after is found or started the same way.</p>
+<p id="the-door-on-windows">Windows lets other accounts read a named pipe that Node.js makes, and Node.js makes no socket files there. So the server listens on a port of this computer's own, which anyone on the computer can come to, and <code>server-door.json</code>, beside the settings in your own profile, says which. It also holds two long random words, new for each run. Whoever comes has to say the first within two seconds and hears nothing otherwise, and neither does a page in a browser. The app then waits to hear the second before it believes anything, because a server that was killed leaves the file behind, and another program can have its port by then.</p>
+<p>When the app opens, it looks there first, and joins a server of its own version on its own library. Otherwise it has the system start the background server, if that's on, and joins it. With it off, the app starts its own. An app launched with <code>FN_INTERNET_PORT</code> or <code>FN_INTERNET_NO_REFRESH</code> does neither of the first two. Restarting the server, changing a setting that needs a restart, restoring a backup, and installing an update ask a joined server to stop first, and what comes after is found or started the same way.</p>
 <p>On a Mac the service is a launch agent inside the app, <code>src-tauri/LaunchAgent.plist</code>, which <code>src-tauri/src/service.rs</code> registers with <code>SMAppService</code>:</p>
 <ul>
 <li><strong>Whether it's on is only ever asked of macOS,</strong> because it can also be turned off in System Settings. The app keeps no copy of the answer. It's there from macOS 13, in the installed app, and not in a development copy, which has no bundle.</li>
@@ -178,12 +180,22 @@
 <li><strong>macOS keeps the definition it was given</strong> when the setting was turned on. A change to the plist reaches nobody who has it on until they turn it off and on, so anything that may change belongs in the settings file, and a test pins the plist.</li>
 <li><strong>Without a window,</strong> <code>'/Applications/fn internet.app/Contents/MacOS/fn-internet' --background-server on</code> turns it on, and <code>off</code> and <code>status</code> do what they say.</li>
 </ul>
-<p><code>scripts/check-mac-background.mjs</code> tries all of this with the built app on GitHub's Macs, after every merge. It installs the app and makes a library, so it refuses to run anywhere else.</p>
+<p>On Windows it's a task that Task Scheduler runs when you sign in, which <code>src-tauri/src/service_windows.rs</code> registers:</p>
+<ul>
+<li><strong>The task runs the app's own program,</strong> as <code>fn-internet.exe --background-server run</code>. It has no window, starts the server, and follows the rule above: after 0 it ends too, and after anything else it starts another 5 seconds later. Task Scheduler doesn't do that itself. On Windows Server 2025 it never restarted a program that ended badly, whatever its restart setting said, and it would show the server's console window.</li>
+<li><strong>The two end together.</strong> A job object ends the server if the program that started it is killed, so nothing is left that nobody would start again. What the server itself started, such as a browser, stays.</li>
+<li><strong>It runs as you and with no more rights than you have,</strong> only while you're signed in, on battery too, and with no time limit. The name holds your account's identifier, because everyone's tasks are in one list.</li>
+<li><strong>Each start checks the task</strong> and registers it again only if the app has moved or the definition has a new version, because Windows tells you each time a program sets one up. A test pins the definition to its version.</li>
+<li><strong>Task Scheduler can only kill a server,</strong> so turning it off asks the server to finish first, as the app does.</li>
+<li><strong>The installer knows about it.</strong> <code>src-tauri/installer-hooks.nsh</code> starts the server again after a new version is put in place, whether or not you open the app, and uninstalling turns it off.</li>
+<li><strong>Without a window,</strong> <code>fn-internet.exe --background-server on</code> in the app's folder turns it on, and <code>off</code> and <code>status</code> do what they say.</li>
+</ul>
+<p><code>scripts/check-mac-background.mjs</code> and <code>scripts/check-windows-background.mjs</code> try all of this with the built app on GitHub's computers, after every merge. They install the app and make a library, so they refuse to run anywhere else. Logging out and in again is the one thing they can't do.</p>
 <p>To try one on a development library, with the app closed:</p>
 <pre><code class="language-sh">src-tauri/binaries/fn-internet-server-* --service --settings .data/dev/desktop-settings.json --data-dir .data/dev \
   --port 4327 --dev-origin http://localhost:1420 --dev-plain-credentials
 </code></pre>
-<p>Run <code>npm run desktop:dev</code> from another terminal and it joins. Without <code>--settings</code>, it reads the installed app's settings and serves the real library, so give both whenever you test. Windows has no socket here yet, because other accounts can read a named pipe by default: a server there runs and announces, and the app can't join it.</p>
+<p>Run <code>npm run desktop:dev</code> from another terminal and it joins. Without <code>--settings</code>, it reads the installed app's settings and serves the real library, so give both whenever you test.</p>
 </section>
 
 <h2 id="the-browser-view">The Browser view</h2>

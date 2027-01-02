@@ -7,12 +7,13 @@ import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { connect, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { appFiles, crashesBefore, filesBeside, logWriter, MOST_CRASHES, readSettings, readStatus, settingsArguments, writeStatus } from '../dist/adapters/app-files.js';
 import { createPodcastConnector } from '../dist/connectors/podcast.js';
+import { openOwnerSocket } from '../dist/adapters/owner-socket.js';
 import { InternetService } from '../dist/core/service.js';
 import { announce, announceToPhones, announcement } from '../dist/core/tailnet.js';
 import { plainLibrary } from './fixtures/plain-library.mjs';
@@ -35,6 +36,9 @@ test('saved settings become the arguments the app would have given', () => {
 });
 
 test('the app\'s files are where Tauri puts them', () => {
+  // The shell looks for the same name.
+  const place = readFileSync(new URL('../src-tauri/src/background.rs', import.meta.url), 'utf8').match(/MEETING_PLACE: &str = if cfg!\(windows\) \{ "([^"]+)" \} else \{ "([^"]+)" \}/);
+  assert.deepEqual(['win32', 'darwin', 'linux'].map(platform => basename(appFiles('com.example.app', platform, {}, '/home/someone').socket)), [place?.[1], place?.[2], place?.[2]]);
   const files = (platform, env = {}) => { const { settings, log } = appFiles('com.example.app', platform, env, '/home/someone'); return [settings, log]; };
   const from = (...parts) => join('/home/someone', ...parts);
   assert.deepEqual(files('darwin'), [from('Library', 'Application Support', 'com.example.app', 'desktop-settings.json'), from('Library', 'Logs', 'com.example.app', 'server.log')].map(path => filesBeside(path).settings));
@@ -107,6 +111,24 @@ async function freePort() {
   return port;
 }
 
+/** Everything one connection says, line by line, and null once it's over. */
+function hearing(socket) {
+  socket.on('error', () => {});
+  const lines = createInterface({ input: socket }).on('error', () => {})[Symbol.asyncIterator]();
+  // Windows resets the connection of a server that was killed.
+  return async () => { const { value, done } = await lines.next().catch(() => ({ done: true })); return done ? null : value; };
+}
+
+/** As the app comes to a server on this system: to its socket, or on Windows to the port that the file there gives it. */
+async function come(path, door = windows) {
+  const { port, ask, answer } = door ? JSON.parse(readFileSync(path, 'utf8')) : {};
+  const socket = door ? connect(port, '127.0.0.1') : connect(path);
+  await once(socket, 'connect');
+  const next = hearing(socket);
+  if (door) { socket.write(`${ask}\n`); assert.equal(await next(), answer); }
+  return { socket, next: async () => { const line = await next(); return line === null ? null : JSON.parse(line); } };
+}
+
 /** The app's folder with saved settings, a library, and one cleanup that stops every server before either goes. */
 async function place(t) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'fn-bg-')));
@@ -140,11 +162,9 @@ async function place(t) {
   };
   /** The app's end. It gives back each event in turn, and null once the server has gone. */
   const join_ = async () => {
-    const socket = connect(files.socket);
-    sockets.push(socket);
-    await once(socket, 'connect');
-    const lines = createInterface({ input: socket })[Symbol.asyncIterator]();
-    return { socket, next: async () => { const { value, done } = await lines.next(); return done ? null : JSON.parse(value); } };
+    const app = await come(files.socket);
+    sockets.push(app.socket);
+    return app;
   };
   return { files, library, port, save, start, until, join: join_ };
 }
@@ -200,7 +220,7 @@ test('one that can\'t start says why where the app can look, and never speaks fo
   assert.match(readFileSync(files.log, 'utf8'), /The app's settings couldn't be read, so this server runs with the ones a new app has\./);
 });
 
-test('the app joins it, hears what still holds, and can ask it to stop', { timeout: 60_000, skip: windows && 'Windows has no owner-only socket yet' }, async t => {
+test('the app joins it, hears what still holds, and can ask it to stop', { timeout: 60_000 }, async t => {
   const { files, library, port, start, until, join: joinIt } = await place(t);
   // Two episodes came out in a refresh while no app was open to say so.
   const feed = ids => `<rss version="2.0"><channel><title>Show</title><description>A show</description>${ids.map(id => `<item><title>${id}</title><guid>${id}</guid><pubDate>${new Date(Date.now() - 1000).toUTCString()}</pubDate><enclosure type="audio/mpeg" url="https://media.testsite.org/${id}.mp3" /></item>`).join('')}</channel></rss>`;
@@ -218,8 +238,10 @@ test('the app joins it, hears what still holds, and can ask it to stop', { timeo
 
   const child = start();
   await until('running', child);
-  assert.equal(statSync(files.socket).mode & 0o777, 0o600);
-  assert.equal(statSync(join(files.socket, '..')).mode & 0o777, 0o700);
+  if (!windows) {
+    assert.equal(statSync(files.socket).mode & 0o777, 0o600);
+    assert.equal(statSync(join(files.socket, '..')).mode & 0o777, 0o700);
+  }
 
   // A device starts signing in, and only then does the app open.
   const challenge = createHash('sha256').update(randomBytes(32).toString('base64url')).digest('base64url');
@@ -251,6 +273,67 @@ test('the app joins it, hears what still holds, and can ask it to stop', { timeo
   assert.equal(await again.next(), null);
   assert.equal(await ended(child), 0);
   assert.equal(readStatus(files.status).state, 'stopped');
+  assert.equal(existsSync(files.socket), false);
+});
+
+test('where a file can\'t be a socket, it says where the door is, and only whoever read it gets in', { timeout: 30_000 }, async t => {
+  const folder = mkdtempSync(join(tmpdir(), 'fn-door-'));
+  const path = join(folder, 'server-door.json');
+  const opened = [], others = [];
+  t.after(() => { for (const one of [...opened, ...others]) one.close(); rmSync(folder, { recursive: true, force: true }); });
+  let stops = 0;
+  const open = async () => { const one = await openOwnerSocket({ path, door: true, hello: { version: '1.2.3', dataDir: '/library', defaultLibrary: true }, onStop: () => { stops += 1; } }); opened.push(one); return one; };
+  const server = await open();
+  server.say({ event: 'listening', agentToken: 'private' });
+  const door = JSON.parse(readFileSync(path, 'utf8'));
+  if (!windows) assert.equal(statSync(path).mode & 0o777, 0o600);
+
+  // Anyone on this computer can come to the port, and so can a page in a browser. None of them hears a thing.
+  for (const said of [`${'0'.repeat(64)}\n`, `${door.ask.slice(0, -1)}\n`, `${door.answer}\n`, '\n', `POST / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n${door.ask}\n`, 'x'.repeat(5_000)]) {
+    const socket = connect(door.port, '127.0.0.1');
+    await once(socket, 'connect');
+    const next = hearing(socket);
+    socket.write(said);
+    assert.equal(await next(), null, said.slice(0, 20));
+  }
+  const silent = connect(door.port, '127.0.0.1');
+  await once(silent, 'connect');
+  const came = Date.now();
+  assert.equal(await hearing(silent)(), null);
+  assert.ok(Date.now() - came < 10_000, 'and one that says nothing is let go');
+  assert.equal(server.heard(), false);
+
+  const app = await come(path, true);
+  assert.deepEqual([await app.next(), await app.next()].map(({ event }) => event), ['hello', 'listening']);
+  assert.equal(server.heard(), true);
+  const quick = connect(door.port, '127.0.0.1');
+  const next = hearing(quick);
+  quick.write(`${door.ask}\n{"do":"stop"}\n`);
+  assert.equal(await next(), door.answer);
+  assert.equal(JSON.parse(await next()).event, 'hello');
+  assert.equal(stops, 1, 'what it asked with the word still counts');
+
+  await assert.rejects(open(), /Another server already has/);
+  server.close();
+  while (await app.next());
+  assert.equal(existsSync(path), false);
+
+  // One that was killed leaves the file, and anyone can have its port by now. Nobody there knows the answer.
+  for (const says of [`${'0'.repeat(64)}\n`, 'HTTP/1.1 400 Bad Request\r\n\r\n'.padEnd(80)]) {
+    const other = createServer(socket => { socket.on('error', () => {}); socket.end(says); });
+    others.push(other);
+    other.listen(0, '127.0.0.1');
+    await once(other, 'listening');
+    writeFileSync(path, JSON.stringify({ ...door, port: other.address().port }));
+    const mine = await open();
+    assert.notEqual(JSON.parse(readFileSync(path, 'utf8')).ask, door.ask, 'every run has its own words');
+    assert.equal((await (await come(path, true)).next()).event, 'hello');
+    mine.close();
+  }
+  for (const left of ['', '{"port":0}', JSON.stringify({ ...door, port: await freePort() })]) {
+    writeFileSync(path, left);
+    (await open()).close();
+  }
 });
 
 test('one that keeps crashing right after it starts gives up, because the system never does', { timeout: 60_000 }, async t => {
@@ -281,7 +364,7 @@ test('one that keeps crashing right after it starts gives up, because the system
   assert.equal('crashes' in await until('running', later), false, 'and the app opening is a new start');
 });
 
-test('a killed one leaves a socket nobody answers at, and the next one takes its place', { timeout: 60_000, skip: windows && 'Windows has no owner-only socket yet' }, async t => {
+test('a killed one leaves a socket nobody answers at, and the next one takes its place', { timeout: 60_000 }, async t => {
   const { files, start, until, join: joinIt } = await place(t);
   const first = start();
   await until('running', first);

@@ -1,10 +1,15 @@
 //! The server as a background service: the system starts it at login, and again if it stops, with or without this app.
-//! Only macOS has one so far, a launch agent inside the app (`LaunchAgent.plist`) that SMAppService registers. Whether it's
-//! on is only ever asked of the system, because the person can also turn it off in System Settings.
+//! On macOS that's a launch agent inside the app (`LaunchAgent.plist`) that SMAppService registers, and on Windows a task
+//! that Task Scheduler runs at sign-in (`service_windows.rs`). Linux has none yet. Whether it's on is only ever asked of the
+//! system, because the person can also turn it off there.
 use serde::Serialize;
 use std::process::Child;
 use std::thread;
 use std::time::Duration;
+
+#[cfg(windows)]
+#[path = "service_windows.rs"]
+mod system;
 
 /// The launch agent's name, which starts with the app's own identifier.
 pub const LABEL: &str = "com.fninternet.desktop.server";
@@ -30,7 +35,8 @@ pub fn state() -> Service {
     system::state()
 }
 
-/// The system starts the server as soon as this works. The answer can also be that the person has to allow it first.
+/// macOS starts the server as soon as this works, and Windows once it's asked to. The answer can also be that the person has
+/// to allow it first.
 pub fn turn_on() -> Result<Service, String> {
     let asked = system::register();
     match (system::state(), asked) {
@@ -52,11 +58,23 @@ pub fn turn_off() -> Result<Service, String> {
     }
 }
 
+/// The system being asked to start it. On macOS a program does the asking, and it may not be done yet.
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
+pub struct Asked(Option<Child>);
+
+impl Asked {
+    /// Whether the system said no, which is what it says when it doesn't know the service.
+    pub fn refused(&mut self) -> bool {
+        self.0.as_mut().is_some_and(|asking| asking.try_wait().is_ok_and(|ended| ended.is_some_and(|status| !status.success())))
+    }
+}
+
 /// Has the system start it now. One that was asked to stop stays stopped otherwise, until the next login. This does nothing
-/// to one that's running. What it gives back fails when the system doesn't know the service.
-pub fn start() -> Option<Child> {
-    // Apple's own words are that an app has to do this again once it's been updated, or its service may not start. It
-    // changes nothing for one that's on, and doesn't turn on one that the person turned off.
+/// to one that's running. Nothing comes back when the system couldn't even be asked.
+pub fn start() -> Option<Asked> {
+    // Apple's own words are that an app has to do this again once it's been updated, or its service may not start. On
+    // Windows it puts right a task that leads to where the app was before. It changes nothing for one that's on, and doesn't
+    // turn on one that the person turned off.
     let _ = system::register();
     system::start().map_err(|error| eprintln!("Could not ask the system for the background server: {error}")).ok()
 }
@@ -96,15 +114,31 @@ pub fn open_approval() {
     system::open_approval();
 }
 
-/// `fn-internet --background-server on|off|status`, for a Mac with no screen and for scripts/check-mac-background.mjs. It
-/// opens no window, and says what the service is now.
-#[cfg(target_os = "macos")]
+/// `fn-internet --background-server on|off|status`, for a computer with no screen and for scripts/check-mac-background.mjs
+/// and scripts/check-windows-background.mjs. It opens no window, and says what the service is now. Windows has three more:
+/// `run` is what the task itself runs, and the installer (`installer-hooks.nsh`) uses `stop` and `start` around a new version.
+#[cfg(any(target_os = "macos", windows))]
 pub fn command(arguments: &[String]) -> Option<i32> {
     let asked = arguments.iter().position(|argument| argument == "--background-server").map(|at| arguments.get(at + 1).map(String::as_str))?;
     let answer = match asked {
+        #[cfg(not(windows))]
         Some("on") => turn_on(),
+        #[cfg(windows)]
+        Some("on") => turn_on().inspect(|_| drop(start())),
         Some("off") => turn_off(),
         Some("status") => Ok(state()),
+        #[cfg(windows)]
+        Some("run") => return Some(system::run()),
+        #[cfg(windows)]
+        Some("stop") => {
+            system::end_well();
+            Ok(state())
+        }
+        #[cfg(windows)]
+        Some("start") => match state() {
+            Service::On => start().map(|_| Service::On).ok_or_else(|| "Windows could not be asked to start it.".into()),
+            other => Ok(other),
+        },
         _ => Err("Say on, off, or status.".into()),
     };
     match answer {
@@ -121,12 +155,12 @@ pub fn command(arguments: &[String]) -> Option<i32> {
 
 #[cfg(target_os = "macos")]
 mod system {
-    use super::{Service, LABEL};
+    use super::{Asked, Service, LABEL};
     use objc2::msg_send;
     use objc2::rc::Retained;
     use objc2::runtime::{AnyClass, AnyObject};
     use objc2_foundation::{NSError, NSString};
-    use std::process::{Child, Command, Stdio};
+    use std::process::{Command, Stdio};
 
     #[link(name = "ServiceManagement", kind = "framework")]
     extern "C" {}
@@ -189,17 +223,16 @@ mod system {
 
     /// SMAppService has no way to start one that's registered and stopped. This is launchd's own, and it waits for as long as
     /// launchd does between two starts.
-    pub fn start() -> std::io::Result<Child> {
+    pub fn start() -> Result<Asked, String> {
         let target = format!("gui/{}/{LABEL}", unsafe { libc::getuid() });
-        Command::new("/bin/launchctl").args(["kickstart", &target]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
+        let asking = Command::new("/bin/launchctl").args(["kickstart", &target]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+        asking.map(|child| Asked(Some(child))).map_err(|error| error.to_string())
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 mod system {
-    use super::Service;
-    use std::io;
-    use std::process::Child;
+    use super::{Asked, Service};
 
     const NOT_HERE: &str = "This system can't do that yet.";
 
@@ -221,8 +254,8 @@ mod system {
         None
     }
 
-    pub fn start() -> io::Result<Child> {
-        Err(io::Error::from(io::ErrorKind::Unsupported))
+    pub fn start() -> Result<Asked, String> {
+        Err(NOT_HERE.into())
     }
 }
 

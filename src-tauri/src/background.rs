@@ -1,11 +1,14 @@
 //! A server that's already running by itself, for the app to join instead of starting one of its own. It keeps a socket
 //! beside the app's settings, which only this account can open, and says there what a server the app started says on its
-//! pipe. `src/adapters/owner-socket.ts` is the other end.
+//! pipe. `src/adapters/owner-socket.ts` is the other end, and says why Windows has a door instead.
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::Shutdown;
 use std::path::Path;
 use std::time::Duration;
+
+/// What's beside the settings while a server runs by itself: its socket, or on Windows the file that says where its door is.
+pub const MEETING_PLACE: &str = if cfg!(windows) { "server-door.json" } else { "server.sock" };
 
 /// It answers at once unless it's busy upgrading the library, and the app's window waits for this.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(2);
@@ -13,7 +16,6 @@ const MAX_HELLO: u64 = 16 * 1024;
 
 #[cfg(unix)]
 type Stream = std::os::unix::net::UnixStream;
-/// Never made. Windows has no owner-only socket here yet, so nothing is ever found there.
 #[cfg(not(unix))]
 type Stream = std::net::TcpStream;
 
@@ -23,8 +25,55 @@ fn connect(socket: &Path) -> io::Result<Stream> {
 }
 
 #[cfg(not(unix))]
-fn connect(_socket: &Path) -> io::Result<Stream> {
-    Err(io::Error::from(io::ErrorKind::Unsupported))
+fn connect(socket: &Path) -> io::Result<Stream> {
+    door::knock(socket)
+}
+
+/// A port of this computer's own, and two words that only someone who can read this account's files knows. The app says one,
+/// and believes nothing until it has heard the other: a server that was killed leaves its file, and anyone can have its port.
+#[cfg(any(not(unix), test))]
+mod door {
+    use std::fs;
+    use std::io::{self, ErrorKind, Read, Write};
+    use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+    use std::path::Path;
+    use std::time::{Duration, Instant};
+
+    /// The system itself takes the connection, whatever the server is doing. Windows tries a port nobody has for two seconds.
+    const KNOCK_TIMEOUT: Duration = Duration::from_millis(500);
+
+    #[derive(serde::Deserialize)]
+    struct Door {
+        port: u16,
+        ask: String,
+        answer: String,
+    }
+
+    pub fn knock(file: &Path) -> io::Result<TcpStream> {
+        let door: Door = serde_json::from_slice(&fs::read(file)?)?;
+        if [&door.ask, &door.answer].iter().any(|word| word.len() != 64 || !word.bytes().all(|byte| byte.is_ascii_hexdigit())) {
+            return Err(io::Error::from(ErrorKind::InvalidData));
+        }
+        let mut stream = TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, door.port)), KNOCK_TIMEOUT)?;
+        let until = Instant::now() + super::HELLO_TIMEOUT;
+        stream.set_write_timeout(Some(super::HELLO_TIMEOUT))?;
+        stream.write_all(format!("{}\n", door.ask).as_bytes())?;
+        // No more than the answer, because what follows is for whoever this is given to.
+        let mut heard = vec![0; door.answer.len() + 1];
+        let mut so_far = 0;
+        while so_far < heard.len() {
+            let left = until.checked_duration_since(Instant::now()).filter(|left| !left.is_zero()).ok_or(ErrorKind::TimedOut)?;
+            stream.set_read_timeout(Some(left))?;
+            match stream.read(&mut heard[so_far..])? {
+                0 => return Err(io::Error::from(ErrorKind::UnexpectedEof)),
+                more => so_far += more,
+            }
+        }
+        if heard != format!("{}\n", door.answer).as_bytes() {
+            return Err(io::Error::from(ErrorKind::PermissionDenied));
+        }
+        Ok(stream)
+    }
 }
 
 pub type Events = BufReader<Stream>;
@@ -98,20 +147,76 @@ pub fn find(socket: &Path, version: &str, data_dir: Option<&Path>) -> Found {
     }
 }
 
-#[cfg(all(test, unix))]
+/// Whether one is running here, whoever's it is.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn answers(socket: &Path) -> bool {
+    greet(socket).is_some()
+}
+
+/// Asks the one running here to finish, whoever's it is, and waits until it has.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn end(socket: &Path, limit: Duration) {
+    if let Some((_, server, events)) = greet(socket) {
+        server.end(events, limit);
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::net::UnixListener;
+    use std::net::{TcpListener, TcpStream};
+    use std::path::PathBuf;
     use std::thread;
 
-    /// A server that says these lines to whoever comes, then gives back what it was asked, or nothing for one that left.
-    fn server(folder: &Path, lines: &str) -> (std::path::PathBuf, thread::JoinHandle<String>) {
+    const ASK: &str = "00000000000000000000000000000000000000000000000000000000000000aa";
+    const ANSWER: &str = "00000000000000000000000000000000000000000000000000000000000000bb";
+
+    fn leave_word(folder: &Path, port: u16) -> PathBuf {
+        let file = folder.join("server-door.json");
+        fs::write(&file, serde_json::json!({ "port": port, "ask": ASK, "answer": ANSWER }).to_string()).unwrap();
+        file
+    }
+
+    /// Lets in whoever says the word, as `owner-socket.ts` does.
+    fn let_in(listener: &TcpListener) -> TcpStream {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut said = vec![0; ASK.len() + 1];
+        stream.read_exact(&mut said).unwrap();
+        assert_eq!(said, format!("{ASK}\n").as_bytes());
+        stream.write_all(format!("{ANSWER}\n").as_bytes()).unwrap();
+        stream
+    }
+
+    #[cfg(unix)]
+    fn open(folder: &Path) -> (PathBuf, std::os::unix::net::UnixListener) {
         let socket = folder.join("server.sock");
         let _ = fs::remove_file(&socket);
-        let listener = UnixListener::bind(&socket).unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        (socket, listener)
+    }
+
+    #[cfg(unix)]
+    fn accept(listener: &std::os::unix::net::UnixListener) -> Stream {
+        listener.accept().unwrap().0
+    }
+
+    #[cfg(not(unix))]
+    fn open(folder: &Path) -> (PathBuf, TcpListener) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        (leave_word(folder, listener.local_addr().unwrap().port()), listener)
+    }
+
+    #[cfg(not(unix))]
+    fn accept(listener: &TcpListener) -> Stream {
+        let_in(listener)
+    }
+
+    /// A server that says these lines to whoever comes, then gives back what it was asked, or nothing for one that left.
+    fn server(folder: &Path, lines: &str) -> (PathBuf, thread::JoinHandle<String>) {
+        let (socket, listener) = open(folder);
         let lines = lines.to_string();
         let asked = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
+            let mut stream = accept(&listener);
             stream.write_all(lines.as_bytes()).unwrap();
             let mut asked = String::new();
             let _ = BufReader::new(stream).read_line(&mut asked);
@@ -177,7 +282,55 @@ mod tests {
         }
         assert!(join(&dir.path().join("nobody.sock"), "1.2.3", None).is_none());
         // What a server that was killed leaves behind.
-        drop(UnixListener::bind(dir.path().join("stale.sock")).unwrap());
-        assert!(join(&dir.path().join("stale.sock"), "1.2.3", None).is_none());
+        let (stale, listener) = open(dir.path());
+        drop(listener);
+        assert!(stale.exists() && join(&stale, "1.2.3", None).is_none());
+    }
+
+    #[test]
+    fn at_a_door_it_hears_the_word_before_it_believes_anything() {
+        let dir = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let file = leave_word(dir.path(), listener.local_addr().unwrap().port());
+        let served = thread::spawn(move || {
+            let mut stream = let_in(&listener);
+            stream.write_all(b"hello\n").unwrap();
+            // Whoever has the port after it was killed: it can say anything but the answer.
+            for says in [ASK.to_string() + "\n", "{\"event\":\"hello\"}\n".repeat(20), String::new()] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let _ = stream.write_all(says.as_bytes());
+            }
+        });
+        let mut next = String::new();
+        BufReader::new(door::knock(&file).unwrap()).read_line(&mut next).unwrap();
+        assert_eq!(next, "hello\n", "and nothing that followed is lost");
+        for _ in 0..3 {
+            assert!(door::knock(&file).is_err());
+        }
+        served.join().unwrap();
+        let started = std::time::Instant::now();
+        assert!(door::knock(&file).is_err());
+        assert!(started.elapsed() < Duration::from_secs(2), "the window waits for this");
+        for left in ["", "{}", "{\"port\":1,\"ask\":\"\",\"answer\":\"\"}"] {
+            fs::write(&file, left).unwrap();
+            assert!(door::knock(&file).is_err());
+        }
+    }
+
+    #[test]
+    fn whoever_holds_the_door_for_long_is_left() {
+        let dir = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let file = leave_word(dir.path(), listener.local_addr().unwrap().port());
+        let slow = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            while stream.write_all(b"0").is_ok() {
+                thread::sleep(Duration::from_millis(200));
+            }
+        });
+        let started = std::time::Instant::now();
+        assert!(door::knock(&file).is_err());
+        assert!(started.elapsed() < HELLO_TIMEOUT + Duration::from_secs(1));
+        slow.join().unwrap();
     }
 }
