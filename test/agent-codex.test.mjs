@@ -53,6 +53,17 @@ const item = (type, extra = {}) => ({ notify: 'item/started', params: { item: { 
 const delta = text => ({ notify: 'item/agentMessage/delta', params: { delta: text } });
 const methods = (records, method) => records.filter(record => record.method === method);
 
+/** Plays a turn that never ends by itself until Codex has been asked for it, however long a busy machine takes to get there. */
+async function playUntilAsked(runtime, records, model = null) {
+  const asked = () => { try { return methods(records(), 'turn/start').length; } catch { return 0; } };
+  const before = asked();
+  const stop = new AbortController();
+  const playing = play(runtime, input({ model }), stop.signal);
+  for (const until = Date.now() + 15_000; asked() === before && Date.now() < until;) await new Promise(next => setTimeout(next, 20));
+  stop.abort();
+  await playing;
+}
+
 test('a session starts with exact settings, a clean environment, and the question on stdin only', { timeout: 20_000 }, async t => {
   const { runtime, records, work } = setup(t, { steps: [item('agentMessage'), delta('Stub answer.'), done] });
   const events = await play(runtime);
@@ -281,15 +292,11 @@ test('a chosen model reaches the thread, with an effort it takes', async t => {
   const { runtime, records } = setup(t, { models: [codexModel('gpt-a'), codexModel('gpt-picky', { defaultReasoningEffort: 'high', supportedReasoningEfforts: [{ reasoningEffort: 'high' }] })], script: [] });
   await runtime.models();
   const params = method => records().filter(record => record.method === method).at(-1)?.params;
-  const started = new AbortController();
-  setTimeout(() => started.abort(), 400);
-  await play(runtime, input({ model: 'gpt-picky' }), started.signal);
+  await playUntilAsked(runtime, records, 'gpt-picky');
   assert.equal(params('thread/start').model, 'gpt-picky');
   assert.equal(params('turn/start').effort, 'high');
 
-  const second = new AbortController();
-  setTimeout(() => second.abort(), 400);
-  await play(runtime, input({ model: null }), second.signal);
+  await playUntilAsked(runtime, records);
   assert.equal(params('thread/start').model, undefined, 'with no setting and no listed default, the CLI chooses');
   assert.equal(params('turn/start').effort, 'medium');
 });
@@ -311,9 +318,7 @@ test('the features Codex 0.167.1 and 0.172.0 turn on are asked off by name, and 
 test('Default runs a model this Codex lists: the one its settings name, or else its own default', async t => {
   const models = [codexModel('gpt-old', { isDefault: true }), codexModel('gpt-new', { defaultReasoningEffort: 'high', supportedReasoningEfforts: [{ reasoningEffort: 'high' }] })];
   const run = async (runtime, records) => {
-    const stop = new AbortController();
-    setTimeout(() => stop.abort(), 400);
-    await play(runtime, input({ model: null }), stop.signal);
+    await playUntilAsked(runtime, records);
     const params = method => records().filter(record => record.method === method).at(-1)?.params;
     return { model: params('thread/start').model, effort: params('turn/start').effort };
   };
@@ -335,11 +340,8 @@ test('a slow plan read can\'t hold up the list, and the default model gets an ef
   const started = Date.now();
   assert.equal((await runtime.models()).length, 1);
   assert.ok(Date.now() - started < 8_000, `${Date.now() - started} ms`);
-  const stop = new AbortController();
-  setTimeout(() => stop.abort(), 400);
-  await play(runtime, input(), stop.signal);
-  const params = records().filter(record => record.method === 'turn/start').at(-1).params;
-  assert.equal(params.effort, 'high');
+  await playUntilAsked(runtime, records);
+  assert.equal(methods(records(), 'turn/start').at(-1).params.effort, 'high');
 });
 
 test('explicitly attached images go inline on turn/start as data URIs with view_image still off', { timeout: 20_000 }, async t => {

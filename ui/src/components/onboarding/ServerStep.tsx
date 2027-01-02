@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { RotateCw } from 'lucide-react';
 import { useAgentBusy } from '../../lib/agent.ts';
 import { api } from '../../lib/api.ts';
-import { useApp, useTask } from '../../lib/context.ts';
+import { useApp, useServerTask } from '../../lib/context.ts';
 import { hourLabel } from '../../lib/format.ts';
 import { native } from '../../lib/native.ts';
 import type { Schedules } from '../../lib/types.ts';
@@ -19,10 +19,11 @@ const AND = new Intl.ListFormat('en', { type: 'conjunction' });
  * comes before the first posts are collected, because the background switch restarts the server.
  */
 export function ServerStep() {
-  const { epoch, openSettings, server } = useApp();
+  const { epoch, fail, openSettings, server } = useApp();
   const host = useHostState();
   const answering = useAgentBusy();
-  const [starting, start] = useTask();
+  const [doing, run] = useServerTask<true>();
+  const starting = doing !== null;
   const [hours, setHours] = useState<readonly number[] | null>(null);
   useEffect(() => {
     if (server.state !== 'running') return;
@@ -48,8 +49,8 @@ export function ServerStep() {
           <h2>{failure?.title ?? 'The server is stopped'}</h2>
           <p>{failure?.detail ?? 'Start it to finish setting up.'}</p>
           <div className="wiz-row">
-            <button type="button" className="wiz-btn is-small" disabled={starting} onClick={() => void start(native.restartServer)}>Start the server</button>
-            {failure && <button type="button" className="wiz-btn is-small" onClick={() => void start(native.revealLogs)}>Show log</button>}
+            <button type="button" className="wiz-btn is-small" disabled={starting} onClick={() => void run(true, native.restartServer)}>Start the server</button>
+            {failure && <button type="button" className="wiz-btn is-small" onClick={() => void native.revealLogs().catch(fail)}>Show log</button>}
           </div>
         </div>
       )}
@@ -58,7 +59,7 @@ export function ServerStep() {
         <div className="wiz-server">
           <Section footer={answering && canRunAlone ? 'Your helper is still answering. Changing the first switch restarts the server, which ends that answer.' : undefined}>
             {canRunAlone && <BackgroundSwitch host={host} />}
-            {didNotStart && <ActionRow icon={RotateCw} disabled={starting} onClick={() => void start(native.restartServer)}>Restart the server</ActionRow>}
+            {didNotStart && <ActionRow icon={RotateCw} disabled={starting} onClick={() => void run(true, native.restartServer)}>Restart the server</ActionRow>}
             <OpenAtLoginSwitch host={host} />
           </Section>
           <ServerRuns host={host} />

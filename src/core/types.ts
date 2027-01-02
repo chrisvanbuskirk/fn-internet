@@ -669,7 +669,7 @@ export interface EditionSelection {
   items: { id: string; score: number; reasons: string[] }[];
   /**
    * Whether this was picked once a refresh of everything had finished that day. One that wasn't came from an earlier day's
-   * library, so the day's first refresh that brings anything in picks again, once, around what was already read or saved.
+   * library. Every refresh of everything that brings something in picks again, and `generatedAt` moves with it.
    */
   afterRefresh?: boolean;
 }

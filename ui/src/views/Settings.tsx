@@ -3,7 +3,7 @@ import { AArrowUp, AppWindow, Compass, Archive, BookOpenText, AudioLines, Circle
 import { agentApi, refreshAgentStatus } from '../lib/agent.ts';
 import { api, apiBase } from '../lib/api.ts';
 import { groupRules, type GroupRule } from '../lib/group-rules.ts';
-import { useApp, useTask } from '../lib/context.ts';
+import { useApp, useServerTask, useTask } from '../lib/context.ts';
 import { keysRow, moveKeysCommand, PLAIN_FILES_WARNING } from '../lib/keys.ts';
 import { moment, plural, sizeText } from '../lib/format.ts';
 import { inApp, native } from '../lib/native.ts';
@@ -28,7 +28,7 @@ import { QrCode } from '../components/QrCode.tsx';
 import { ScheduleEditor } from '../components/ScheduleEditor.tsx';
 import { ActionRow, DisclosureRow, Folded, LinkRow, Row, Section, StatusRow, type RowIcon } from '../components/form.tsx';
 import { BlueskyGlyph, MastodonGlyph, XGlyph, YouTubeGlyph } from '../components/glyphs.tsx';
-import { CopyValue, ExternalLink, Field, Switch } from '../components/ui.tsx';
+import { CopyValue, ExternalLink, Field, Switch, type Working } from '../components/ui.tsx';
 import { ChildList, CollectNow, Latest, SectionKeep, SectionOverview, SectionRefresh } from './ConnectionDetail.tsx';
 
 
@@ -548,7 +548,10 @@ function TailnetSection({ settings, background, onSettings, onPairQr }: {
 }) {
   const { announce, fail } = useApp();
   const [status, setStatus] = useState<TailscaleStatus | null>(null);
-  const [busy, run] = useTask();
+  // Each of these restarts the server.
+  const [doing, run] = useServerTask<string>();
+  const [limiting, limit] = useServerTask<Working>();
+  const busy = doing !== null || limiting !== null;
   const [consent, setConsent] = useState<string | null>(null);
   const load = useCallback(() => native.tailscaleStatus().then(setStatus).catch(fail), [fail]);
   useEffect(() => { void load(); }, [load]);
@@ -559,10 +562,10 @@ function TailnetSection({ settings, background, onSettings, onPairQr }: {
   const ownerLogin = status?.userLogin ?? settings.tailscaleUserLogin ?? null;
   return (
     <Section id="settings-tailnet" title="Remote access">
-      <StatusRow aligned state={missing || status?.funnel || status?.conflict ? 'problem' : sharing && status?.served ? 'on' : 'off'}
+      <StatusRow aligned state={doing ? 'working' : missing || status?.funnel || status?.conflict ? 'problem' : sharing && status?.served ? 'on' : 'off'}
         hint={ownerLogin ? `Signed in to Tailscale as ${ownerLogin}` : 'Tailscale Serve gives this library a private HTTPS address on your tailnet.'}
         more="Phones on your tailnet find the address by themselves, or scan a QR code below. Sharing, stopping, and limiting access each restart the server, which ends an account sign-in in progress.">
-        {state}
+        {doing ?? state}
       </StatusRow>
       {sharing && settings.tailscaleOrigin && (
         <Row label="Remote address" icon={Link2} stacked hint={background?.state === 'off' ? 'Works while fn internet is open. To reach it after you quit, keep the server running in Server & About.' : 'Your phones and other devices reach the library here.'}>
@@ -581,10 +584,9 @@ function TailnetSection({ settings, background, onSettings, onPairQr }: {
           hint={ownerLogin ? `fn internet will verify tailnet callers are signed in as ${ownerLogin}.` : 'Verifies tailnet callers belong to your own Tailscale account.'}
           checked={Boolean(settings.tailscaleOnlySelf)}
           disabled={busy || (!ownerLogin && !settings.tailscaleOnlySelf)}
-          onChange={next => void run(async () => {
-            onSettings(await native.updateSettings({ tailscaleOnlySelf: next }));
-            announce(next ? 'Tailnet access limited to your Tailscale account.' : 'Any device on your tailnet can request sign-in.');
-          })}
+          working={limiting}
+          onChange={next => void limit({ to: next, says: 'Restarting the server with the new limit…' }, async () => { onSettings(await native.updateSettings({ tailscaleOnlySelf: next })); },
+            () => announce(next ? 'Tailnet access limited to your Tailscale account.' : 'Any device on your tailnet can request sign-in.'))}
         />
       )}
       {missing && <p className="error-text">The Tailscale route is missing. Share again to restore it.</p>}
@@ -592,14 +594,14 @@ function TailnetSection({ settings, background, onSettings, onPairQr }: {
       {status?.conflict && <p className="error-text">{tailnetConflict(settings.tailnetPort, status.conflictTarget, status.conflictKind)}</p>}
       {consent && <p className="hint">Tailscale Serve must be approved once for this tailnet. <ExternalLink url={consent}>Approve in Tailscale</ExternalLink> Then share again.</p>}
       {status && !status.installed && <LinkRow url="https://tailscale.com/download" icon={Download}>Get Tailscale</LinkRow>}
-      {ready && !status?.conflict && (!sharing || !status?.served) && <ActionRow icon={Share2} disabled={busy} onClick={() => void run(async () => {
+      {ready && !status?.conflict && (!sharing || !status?.served) && <ActionRow icon={Share2} disabled={busy} onClick={() => void run('Sharing, and restarting the server…', async () => {
         const result = await native.tailscaleEnable();
         setStatus(result.status);
         setConsent(result.consentUrl);
         onSettings(await native.getSettings());
         if (result.status.served) announce('Remote tailnet access is on.');
-      })}>{busy ? 'Working…' : 'Share on my tailnet'}</ActionRow>}
-      {sharing && <ActionRow icon={CircleStop} disabled={busy} onClick={() => void run(async () => {
+      })}>Share on my tailnet</ActionRow>}
+      {sharing && <ActionRow icon={CircleStop} disabled={busy} onClick={() => void run('Stopping sharing, and restarting the server…', async () => {
         setStatus(await native.tailscaleDisable());
         onSettings(await native.getSettings());
         announce('Remote tailnet access is off.');
@@ -809,7 +811,7 @@ function KeysSection({ host }: { host: HostState }) {
             <li>{command
               ? <>Copy this command now, because quitting closes these steps. Change its first part if the app isn't in Applications.<CopyValue value={command} label="command that moves the keys" /></>
               : <>Note the command, because quitting closes these steps: <code>fn-internet-server</code>, which is next to the app's own program, with <code>--migrate-credentials --confirm --data-dir</code> and this library's folder.</>}</li>
-            <li>{host.background?.inUse && 'Stop the server, below, because it runs without the app. '}Quit fn internet from its icon in the menu bar or tray, and stop anything else that opens this library. Update those first, because an older version can't read encrypted keys.</li>
+            <li>{host.background?.inUse && 'Stop the server, at the top of this page, because it runs without the app. '}Quit fn internet from its icon in the menu bar or tray, and stop anything else that opens this library. Update those first, because an older version can't read encrypted keys.</li>
             <li>Copy the library folder somewhere private. That's your way back.</li>
             <li>Run the command in {command ? 'Terminal, and approve the prompt if macOS asks' : 'a terminal'}.</li>
             <li>Open fn internet again. Once this says Encrypted and your accounts work, delete the copy, because it still holds the plain keys.</li>
@@ -825,7 +827,8 @@ export function ServerPane({ host }: { host: HostState }) {
   const { server, announce, fail } = useApp();
   const [port, setPort] = useState<number | null>(host.settings?.port ?? null);
   const [changing, setChanging] = useState(false);
-  const [busy, run] = useTask();
+  const [moving, move] = useServerTask<true>();
+  const busy = moving !== null;
   useEffect(() => { if (host.settings) setPort(host.settings.port); }, [host.settings]);
   const local = `${apiBase()}/api/v1`;
   const settings = host.settings;
@@ -848,7 +851,7 @@ export function ServerPane({ host }: { host: HostState }) {
         {settings && changing && (
           <form className="form-row" onSubmit={event => {
             event.preventDefault();
-            if (port) void run(async () => { host.setSettings(await native.updateSettings({ port })); setChanging(false); announce(`Server moved to port ${port}.`); });
+            if (port) void move(true, async () => { host.setSettings(await native.updateSettings({ port })); }, state => { if (state !== 'running') return; setChanging(false); announce(`Server moved to port ${port}.`); });
           }}>
             <div className="form-label">
               <label htmlFor="server-port">New port</label>
@@ -856,7 +859,8 @@ export function ServerPane({ host }: { host: HostState }) {
             </div>
             <div className="form-value">
               <input id="server-port" type="number" min={1024} max={65535} value={port ?? ''} required aria-describedby="server-port-hint" onChange={event => setPort(Number(event.currentTarget.value))} />
-              <button type="submit" className="btn btn-small" disabled={busy || port === settings.port}>Save</button>
+              {busy && <span className="spinner" aria-hidden="true" />}
+              <button type="submit" className="btn btn-small" disabled={busy || port === settings.port}>{busy ? 'Moving…' : 'Save'}</button>
               <button type="button" className="text-btn" disabled={busy} onClick={() => { setChanging(false); setPort(settings.port); }}>Cancel</button>
             </div>
           </form>

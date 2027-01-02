@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CheckCheck, RefreshCcw } from 'lucide-react';
 import { api } from '../lib/api.ts';
 import { useApp, useTask } from '../lib/context.ts';
@@ -22,14 +22,21 @@ export function Today() {
   const [edition, setEdition] = useState<DailyEdition | null>(null);
   const [rebuilding, rebuild] = useTask();
   const [marking, markAll] = useTask();
-  // These only hide part of the selection. What's in it changes only on New selection.
+  // How often a refresh has picked this again. New selection doesn't count: the person asked for that list, so what was open goes.
+  const [pick, setPick] = useState(0);
+  const pickedAt = useRef<string | null>(null);
+  // These only hide part of the selection. What's in it changes after a refresh and on New selection.
   const [only, setOnly] = useState('all');
   const [show, setShow] = useState<Show>('all');
   const [kept, setKept] = useState<ReadonlySet<string>>(new Set());
 
   const load = useCallback(async (signal?: AbortSignal) => {
-    try { setEdition(await api<DailyEdition>(`/edition?date=${localDate()}`, { signal })); }
-    catch (error) { fail(error); }
+    try {
+      const next = await api<DailyEdition>(`/edition?date=${localDate()}`, { signal });
+      setEdition(next);
+      if (pickedAt.current !== null && pickedAt.current !== next.generatedAt) setPick(count => count + 1);
+      pickedAt.current = next.generatedAt;
+    } catch (error) { fail(error); }
   }, [fail]);
   useEffect(() => {
     const controller = new AbortController();
@@ -38,7 +45,7 @@ export function Today() {
     // A source count change can turn an empty selection into a filled one.
   }, [load, epoch, status?.sourceCount]);
 
-  // Confirmed state merges into the stored selection; only an explicit rebuild replaces it.
+  // Confirmed state merges into the stored selection; only a refresh or an explicit rebuild replaces it.
   const onChange = useCallback((updated: Item, stay = false) => {
     setKept(current => keepAfter(current, updated, stay));
     setEdition(current => {
@@ -91,6 +98,7 @@ export function Today() {
           <button type="button" className="icon-btn" disabled={rebuilding} title="New selection" aria-label="New selection" onClick={() => void rebuild(async () => {
             const next = await api<DailyEdition>('/edition', { method: 'POST', body: { date: localDate(), rebuild: true } });
             setEdition(next);
+            pickedAt.current = next.generatedAt;
             announce(next.items.length ? 'New selection ready.' : 'Nothing unread to select.');
           })}><RefreshCcw size={15} /></button>
         </div>
@@ -102,6 +110,7 @@ export function Today() {
         </div>
       ) : undefined}
       sections={sections}
+      pick={pick}
       onChange={onChange}
       onPatch={onPatch}
       ask={{

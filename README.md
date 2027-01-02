@@ -60,7 +60,7 @@ Reading one article or listening to one episode now means getting past pop-ups, 
         <img alt="Today: a short selection grouped by source, with one article open" src="docs/images/app/today-light.webp" width="100%">
       </picture>
       <h3>Today</h3>
-      Up to 20 items from all your sections, each with the reason it was picked. Once the morning's refresh is in, it stays put until you ask for a new selection, so you can finish and close the app.
+      Up to 20 items from all your sections, each with the reason it was picked. Each refresh picks it again, so new items take the place of the ones you've read, and it never grows past 20, so you can finish and close the app.
     </td>
     <td width="50%" valign="top">
       <picture>
@@ -102,7 +102,7 @@ Reading one article or listening to one episode now means getting past pop-ups, 
 | **Adding sources** | A setup guide on first run, a directory you browse by category, Apple Podcasts search, any pasted link, OPML files, and Google Takeout for YouTube. |
 | **Home** (macOS) | Today's selection as a page of its own, as a front page, a newspaper, cards, and more. Choose a theme, or ask the agent for a new look, with Undo. |
 | **The agent** | Ask across articles, transcripts, notes, and posts, with citations, typed or spoken (your voice becomes text on your own computer). Ask what you can change, and the setting appears under the answer. Everyday edits you ask for happen at once with Undo, and anything that spends, sends, or removes waits for your Yes on a card. Notes, automations, and audio briefings too. |
-| **Your devices** | One click shares the library on your tailnet. Each phone, iPad, or computer is approved on the host, and you choose what it may do. On a Mac, the server can keep running after you quit the app, so refreshes still run and your phone still reaches the library. |
+| **Your devices** | One click shares the library on your tailnet. Each phone, iPad, or computer is approved on the host, and you choose what it may do. On a Mac or Windows, the server can keep running after you quit the app, so refreshes still run and your phone still reaches the library. |
 | **Your data** | Weekly backups for a new library, Restore from the app, retention rules, OPML export, and saved keys encrypted with your system's credential store. |
 
 The [guides](https://fninter.net/docs/) explain each part, starting with [Getting started](https://fninter.net/docs/overview) and [Using the desktop app](https://fninter.net/docs/desktop).

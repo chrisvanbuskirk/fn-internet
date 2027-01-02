@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import type { HomeView } from './types.ts';
 
 /** At least this often, because a timer can sleep through the time with the computer. */
 const LOOK_AT_MOST_MS = 60_000;
@@ -114,4 +115,10 @@ export function useHomeSwitch(shown: { design: string; changesAt: string | null 
 /** A time from the core, as the clock on this computer shows it. */
 export function clockOf(value: string): string {
   return new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).format(new Date(value));
+}
+
+/** Whether the same design, on the same day, now has other items: a refresh picked them again. */
+export function pickedAgain(shown: Pick<HomeView, 'version' | 'date' | 'design' | 'items'> | null, next: Pick<HomeView, 'version' | 'date' | 'design' | 'items'>): boolean {
+  if (!shown || shown.version !== next.version || shown.date !== next.date || shown.design.id !== next.design.id) return false;
+  return shown.items.length !== next.items.length || shown.items.some((item, index) => item.id !== next.items[index]!.id);
 }

@@ -12,6 +12,7 @@ mod tailscale;
 mod updater;
 mod voice;
 mod web_process;
+mod window_place;
 
 use browser::{PageState, Pane, PaneAction, PaneBounds, ReaderAction, ReaderLook, ReaderOutcome};
 use serde::Serialize;
@@ -31,6 +32,7 @@ use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri_plugin_opener::OpenerExt;
 use tauri_plugin_notification::NotificationExt;
 use url::Url;
+use window_place::WindowPlace;
 
 const BACKGROUND_ARG: &str = "--background";
 
@@ -91,8 +93,17 @@ fn make_main_window(app: &AppHandle, page: Option<&str>) -> tauri::Result<()> {
         window.url = WebviewUrl::App(format!("index.html#{page}").into());
     }
     let server_address = tauri::is_dev().then(|| app.config().build.dev_url.clone()).flatten();
+    let mut builder = WebviewWindowBuilder::from_config(app, &window)?;
+    // Where it was left, or the config's size where nothing was kept or the screen it was on has gone.
+    let least = (window.min_width.unwrap_or(0.0), window.min_height.unwrap_or(0.0));
+    if let Some(place) = app.try_state::<WindowPlace>().and_then(|places| places.opening(app, least)) {
+        builder = builder.inner_size(place.width, place.height).maximized(place.maximized);
+        if let (Some(x), Some(y)) = (place.x, place.y) {
+            builder = builder.position(x, y);
+        }
+    }
     // Only the scheme, because a refused address can hold whatever a page chose to send.
-    stage::guarded(WebviewWindowBuilder::from_config(app, &window)?, server_address, |url| eprintln!("The app window refused to go to a {} address.", url.scheme()))
+    stage::guarded(builder, server_address, |url| eprintln!("The app window refused to go to a {} address.", url.scheme()))
         // The microphone, camera, and location are refused to the window and anything in it, with no prompt. Voice input
         // records in the shell, and the window only gets the words back.
         .on_permission_request(|_webview, _kind| tauri::webview::PermissionResponse::Deny)
@@ -740,7 +751,7 @@ fn overrides_from_environment() -> Overrides {
 }
 
 pub fn run() {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     if let Some(code) = service::command(&std::env::args().skip(1).collect::<Vec<_>>()) {
         std::process::exit(code);
     }
@@ -756,9 +767,10 @@ pub fn run() {
         .register_uri_scheme_protocol(browser::READER_SCHEME, |context, request| browser::reader_respond(context.app_handle(), context.webview_label(), request.uri().path()))
         .setup(move |app| {
             let handle = app.handle().clone();
-            make_main_window(&handle, None)?;
             let development = development_directory();
             let config_dir = development.clone().map_or_else(|| app.path().app_config_dir(), Ok)?;
+            app.manage(WindowPlace::load(config_dir.join("window.json")));
+            make_main_window(&handle, None)?;
             let log = development.clone().map_or_else(|| app.path().app_log_dir(), Ok)?.join("server.log");
             let settings_path = config_dir.join("desktop-settings.json");
             let saved = Settings::load(&settings_path);
@@ -767,7 +779,7 @@ pub fn run() {
             let data_dir = std::env::var_os("FN_INTERNET_DATA_DIR").map(PathBuf::from).or(development);
             let binary = server::bundled_binary()?;
             let as_saved = overrides == Overrides::default();
-            let socket = as_saved.then(|| config_dir.join("server.sock"));
+            let socket = as_saved.then(|| config_dir.join(background::MEETING_PLACE));
             // The system starts it with nothing but the saved settings, so it's not for a launch that was told anything else.
             let service = as_saved && data_dir.is_none() && service::available(&app.config().identifier);
             let server = ServerManager::new(handle.clone(), ServerPaths { binary, data_dir, log, no_automatic_backups: overrides.no_refresh, socket, service }, &settings);
@@ -838,6 +850,11 @@ pub fn run() {
             _ => {}
         })
         .on_window_event(|window, event| {
+            if window.label() == "main" && matches!(event, WindowEvent::Moved(_) | WindowEvent::Resized(_)) {
+                if let Some(places) = window.try_state::<WindowPlace>() {
+                    places.note(window);
+                }
+            }
             if let WindowEvent::CloseRequested { api, .. } = event {
                 let state = window.state::<AppState>();
                 if state.current().keep_running && state.tray_ready.load(Ordering::Relaxed) {
@@ -900,6 +917,9 @@ pub fn run() {
     app.run(|app, event| match event {
         RunEvent::ExitRequested { code: None, api, .. } if app.try_state::<AppState>().is_some_and(|state| state.replacing_window.load(Ordering::SeqCst)) => api.prevent_exit(),
         RunEvent::Exit => {
+            if let Some(places) = app.try_state::<WindowPlace>() {
+                places.write();
+            }
             let _ = speech::stop(app);
             voice::cancel_all();
             if let Some(state) = app.try_state::<AppState>() {

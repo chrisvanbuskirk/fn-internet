@@ -31,7 +31,7 @@ npm run build
 npm start
 </code></pre>
 <p>The default address is <code>http://127.0.0.1:4317</code>. The app, CLI, and MCP share state when their data directory matches. A mutation made through one interface is visible through the others when they reload data.</p>
-<p>Today uses a stored daily selection. The CLI <code>edition</code> command and MCP edition tool compute an unread preview; they do not read or replace Today's stored selection. Refreshing sources does not replace an existing nonempty Today selection. Use the app's New selection action when a replacement is intended.</p>
+<p>Today uses a stored daily selection. The CLI <code>edition</code> command and MCP edition tool compute an unread preview; they do not read or replace Today's stored selection. A refresh of everything that brings something in picks Today again, and refreshing one source does not. Use the app's New selection action when a replacement is wanted sooner.</p>
 <p>Home shows that same stored selection, on a page of its own. The CLI can read and change it, and <code>home publish</code> is the only way to give it a whole page of your own for now. A page goes through the same check however it arrives, and a program can't get around that. MCP has no Home tools. See <a href="api.html#home">the API guide</a>.</p>
 <pre><code class="language-sh">node dist/adapters/cli.js home show
 node dist/adapters/cli.js home versions

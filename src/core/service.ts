@@ -2646,8 +2646,7 @@ export class InternetService {
     try { items = await this.collect(due.sources, due.xFeed, collection, progress); }
     finally { this.endProgress(progress); }
     const run = this.refreshLog({ id: collection.id, scope: 'due', by: 'schedule', startedAt, sources: due.sources, items, accounts });
-    const cutShort = this.cutOff.has(collection) || Boolean(progress?.stopping);
-    if (!cutShort) this.todayAfterRefresh('due', items);
+    this.todayAfterRefresh('due', items);
     const retention = await this.retentionSweepDue();
     if (!this.cutOff.has(collection)) await this.podcasts.scheduled();
     return { outcome: syncOutcome(items, accounts.some(account => account.status === 'error')), ok: accounts.every(account => account.status !== 'error') && items.every(item => item.status !== 'error'), accounts, items, ...(run ? { run: run.id } : {}), ...(retention ? { retention } : {}), ...(this.cutOff.has(collection) ? { offline: true } : {}) };
@@ -2743,8 +2742,8 @@ export class InternetService {
     try { items = await this.collect(sources, scope === 'all', collection, progress); }
     finally { this.endProgress(progress); }
     const run = this.refreshLog({ id: collection.id, scope, by, startedAt, sources, items });
-    // Before this returns, so whoever reloads when the refresh ends sees the day's new selection — but never burn Today's re-pick on a cut-off run.
-    if (!this.cutOff.has(collection) && !progress?.stopping) this.todayAfterRefresh(scope, items);
+    // Before this returns, so whoever reloads when the refresh ends sees the day's new selection.
+    this.todayAfterRefresh(scope, items);
     return { items, run, ...(this.cutOff.has(collection) ? { offline: true } : {}) };
   }
 
@@ -5073,38 +5072,32 @@ export class InternetService {
   }
 
   /**
-   * Today's selection stays as it is through reads, saves, reloads, and refreshes, with one exception. Opening the app in the
-   * morning picks the day's items before anything has been collected, from whatever the library held the night before, and a
-   * refresh a minute later would leave the day showing old things. So the first refresh of everything that brings something
-   * in picks again, once. What the person already read or saved keeps its place, and the rest is filled from the new ranking.
+   * Today's selection stays as it is through reads, saves, and reloads. A refresh of everything that brings something in picks
+   * it again, so the evening doesn't show the morning's items: what's new comes in, what the person has read makes room for it,
+   * and what they haven't got to competes on its age like anything else. One section or one source, refreshed by hand, leaves it.
    */
   private todayAfterRefresh(scope: RefreshScope, items: readonly SyncResult[]): void {
     if ((scope !== 'all' && scope !== 'due') || !items.some(item => item.inserted > 0)) return;
     const date = localDate();
     const stored = this.store.dailySelection(date);
-    if (!stored || stored.afterRefresh || !stored.items.length) return;
-    this.todayPickedAgain(date, stored);
+    if (stored?.items.length) this.todayPickedAgain(date, stored);
   }
 
-  /** Whether a refresh of everything brought something in on this day after a selection that hasn't had its second pick was made. */
+  /** Whether a refresh of everything brought something in on this day after this selection was made. */
   private refreshedSince(date: string, stored: EditionSelection): boolean {
-    if (stored.afterRefresh || !stored.items.length) return false;
+    if (!stored.items.length) return false;
     const made = Date.parse(stored.generatedAt);
     return this.store.refreshRuns(100, 0).items.some(run => (run.scope === 'all' || run.scope === 'due') && run.inserted > 0 && Date.parse(run.finishedAt) > made && localDate(Date.parse(run.finishedAt)) === date);
   }
 
   private todayPickedAgain(date: string, stored: EditionSelection): EditionSelection {
-    const current = this.store.selectedItems(stored.items.map(item => item.id));
-    const kept = new Set(stored.items.filter(item => { const now = current.get(item.id); return now !== undefined && (now.read || now.saved); }).map(item => item.id));
-    const { items: ranked, ...edition } = this.edition({ limit: stored.limit, perSource: stored.perSource });
-    const fresh = ranked.filter(item => !kept.has(item.id)).map(({ id, score, reasons }) => ({ id, score, reasons }));
-    const picked: EditionSelection['items'] = [];
-    for (const was of stored.items) {
-      const next = kept.has(was.id) ? was : fresh.shift();
-      if (next) picked.push(next);
-    }
-    while (picked.length < stored.limit && fresh.length) picked.push(fresh.shift()!);
-    return this.store.saveDailySelection(date, { ...edition, items: picked, afterRefresh: true }, true);
+    const edition = this.edition({ limit: stored.limit, perSource: stored.perSource });
+    // Nothing unread is left to pick, so what was there stays rather than leaving the day blank.
+    if (!edition.items.length) return stored;
+    const picked = this.store.saveDailySelection(date, { ...edition, items: edition.items.map(({ id, score, reasons }) => ({ id, score, reasons })), afterRefresh: true }, true);
+    // Home places the same selection, so its pages are filled again too.
+    this.store.homeClearFills(date);
+    return picked;
   }
 
   private hydrated(date: string, selection: EditionSelection): Omit<DailyEdition, 'kept'> {
@@ -5513,7 +5506,7 @@ export class InternetService {
     return this.homeRead();
   }
 
-  /** Picks the day's items again, for Home and Today, since Home shows Today's selection. Nothing else ever moves them. */
+  /** Picks the day's items again, for Home and Today, since Home shows Today's selection. Only this and a refresh of everything move them. */
   homeRefill(): HomeView {
     const { date } = this.homeInForce();
     this.dailyEdition({ date, rebuild: true });

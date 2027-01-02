@@ -99,17 +99,16 @@ try {
   }
   const { version } = JSON.parse(readFileSync(join(repo, 'package.json'), 'utf8'));
   if ((await get('/server')).version !== version || status().version !== version) fail('A server that runs by itself did not know its version.');
-  if (process.platform === 'win32') alone.kill();
-  else {
-    const socket = connect(join(app, 'server.sock'));
-    const heard = createInterface({ input: socket })[Symbol.asyncIterator]();
-    const next = async () => JSON.parse((await heard.next()).value);
-    if ((await next()).event !== 'hello' || typeof (await next()).agentToken !== 'string') fail('The app could not join a server that runs by itself.');
-    socket.write('{"do":"stop"}\n');
-    const code = await Promise.race([stopped, new Promise(done => setTimeout(() => done('timeout'), 15_000))]);
-    if (code !== 0 || status().state !== 'stopped') fail(`Expected a clean exit when the app asked for one, got ${code}.`);
-  }
-  await stopped;
+  // As the app comes to it. On Windows the file there says which port to go to, and what to say and hear there first.
+  const door = process.platform === 'win32' ? JSON.parse(readFileSync(join(app, 'server-door.json'), 'utf8')) : null;
+  const socket = door ? connect(door.port, '127.0.0.1') : connect(join(app, 'server.sock'));
+  const heard = createInterface({ input: socket })[Symbol.asyncIterator]();
+  if (door) { socket.write(`${door.ask}\n`); if ((await heard.next()).value !== door.answer) fail('Something else answered at the door of a server that runs by itself.'); }
+  const next = async () => JSON.parse((await heard.next()).value);
+  if ((await next()).event !== 'hello' || typeof (await next()).agentToken !== 'string') fail('The app could not join a server that runs by itself.');
+  socket.write('{"do":"stop"}\n');
+  const ended = await Promise.race([stopped, new Promise(done => setTimeout(() => done('timeout'), 15_000))]);
+  if (ended !== 0 || status().state !== 'stopped') fail(`Expected a clean exit when the app asked for one, got ${ended}.`);
 
   process.stdout.write(`The packaged server loaded its key store addon, started, answered, searched, backed up, restored, stored a credential, exited cleanly, and ran by itself on ${process.platform}.\n`);
 } finally {

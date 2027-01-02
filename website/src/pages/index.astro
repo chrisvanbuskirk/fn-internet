@@ -42,20 +42,20 @@ const downloads = [
 
 const releaseHighlights = [
   {
-    title: 'Keep the server running',
-    text: 'On a Mac, the server can go on after you quit the app, so refreshes still run and your phone still reaches your library. It’s off until you turn it on.',
+    title: 'Today that keeps up',
+    text: 'Each refresh that brings something in picks Today again, so what you’ve read makes room for what’s new, and it still never passes 20.',
   },
   {
-    title: 'Settings that explain themselves',
-    text: 'Each setting says what it does in one sentence, with more a click away, and Server & About opens with what the server is doing.',
+    title: 'Keep the server running on Windows',
+    text: 'On Windows too, the server can go on after you quit the app, so refreshes still run and your phone still reaches your library. It’s off until you turn it on.',
   },
   {
-    title: 'Setup explains your server',
-    text: 'Setup’s last screen of choices says what the server does and when it runs, and lets you keep it running after you quit or open the app at login.',
+    title: 'Opens the way you left it',
+    text: 'The window comes back at the size and place you left it, even after a crash, so the sidebar doesn’t fold to icons by itself.',
   },
   {
-    title: 'Quoted posts in full',
-    text: 'An X post that quotes another now shows the quoted post itself, with its words, pictures, and author, as Bluesky and Mastodon already did.',
+    title: 'Restarts you can see',
+    text: 'Turning the background server on or off, Restart, and Stop the server show a spinner at once, and the server is back in a second or two.',
   },
 ];
 
@@ -123,7 +123,7 @@ const forOs = { macOS: 'mac', Windows: 'windows', Linux: 'linux' } as Record<str
           </div>
           <div class="base" aria-hidden="true"></div>
         </div>
-        <p class="callout">Up to 20 picks a day, each with a plain reason. Then it ends.</p>
+        <p class="callout">Up to 20 picks, new ones after each refresh, each with a plain reason. Then it ends.</p>
       </div>
     </div>
   </section>
@@ -212,7 +212,7 @@ const forOs = { macOS: 'mac', Windows: 'windows', Linux: 'linux' } as Record<str
       </div>
       <ul class="facts">
         <li><Icon name="file" size={24} /><div><h3>One private library</h3><p>On your machine, with full-text search and weekly backups you can restore from inside the app.</p></div></li>
-        <li><Icon name="phone" size={24} /><div><h3>Your phone, over Tailscale</h3><p>Leave it running at home, on a Mac even after you quit the app, and read from your iPhone or iPad on your own private network. <a href="/docs/tailscale">Set up Tailscale</a></p></div></li>
+        <li><Icon name="phone" size={24} /><div><h3>Your phone, over Tailscale</h3><p>Leave it running at home, on a Mac or Windows PC even after you quit the app, and read from your iPhone or iPad on your own private network. <a href="/docs/tailscale">Set up Tailscale</a></p></div></li>
         <li><Icon name="key" size={24} /><div><h3>Keys stay put</h3><p>Sign-ins and API keys are encrypted with a key in your computer’s own credential store.</p></div></li>
         <li><Icon name="export" size={24} /><div><h3>No lock-in</h3><p>Export your subscriptions as OPML, keep full backups, and read every line of code on GitHub.</p></div></li>
       </ul>

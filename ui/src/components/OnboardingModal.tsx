@@ -430,7 +430,7 @@ export function OnboardingModal({
               }
             }}
           >
-            {primaryLabel}
+            {serverAway && server.state === 'starting' && <span className="spinner" aria-hidden="true" />}{primaryLabel}
           </button>
         </div>
       </footer>
