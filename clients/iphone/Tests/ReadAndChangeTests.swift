@@ -504,4 +504,18 @@ struct RefreshAndSignInTests {
         #expect(await model.text(for: model.items[0]) != nil)
         #expect(paths(await http.requests) == ["/api/v1/edition", "/api/v1/server", "/api/v1/edition", "/api/v1/server", "/api/v1/items/a/text", "/api/v1/edition", "/api/v1/items/a/text"])
     }
+
+    /// The server picks Today again after a refresh, so coming back to it reads it again. Any other list stays as it was.
+    @Test @MainActor func comingBackReadsTodayAgain() async throws {
+        let (model, http, _) = try await reader(scope: both, showing: list(stored("a"), stored("b")), then: [
+            list(stored("c"), stored("b")),
+            list(stored("e1")),
+        ])
+        await model.readTodayAgain()
+        #expect(model.items.map(\.id) == ["c", "b"])
+        await model.read(.everything)
+        await model.readTodayAgain()
+        #expect(model.items.map(\.id) == ["e1"] && model.collection == .everything)
+        #expect(paths(await http.requests) == ["/api/v1/edition", "/api/v1/edition", "/api/v1/items"])
+    }
 }

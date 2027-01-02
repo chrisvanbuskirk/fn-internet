@@ -7,7 +7,7 @@ import { useApp, useTask } from '../lib/context.ts';
 import { ago } from '../lib/format.ts';
 import { articleToFetch, linkHost, safeLink } from '../lib/links.ts';
 import { HOME_ASK_EVENT, moreWait, picturesIn, readFrameMessage, takeAskOnHome, type MoreState } from '../lib/home-frame.ts';
-import { clockOf, useHomeSwitch } from '../lib/home-schedule.ts';
+import { clockOf, pickedAgain, useHomeSwitch } from '../lib/home-schedule.ts';
 import { native } from '../lib/native.ts';
 import { useReadAgain } from '../lib/read-again.ts';
 import { onThemeChange, storedTheme } from '../lib/theme.ts';
@@ -98,10 +98,15 @@ export function Home() {
   }, [runtime]);
 
   const post = useCallback((message: Record<string, unknown>) => { frame.current?.contentWindow?.postMessage(message, '*'); }, []);
+  // A refresh picks today's items again, and drawing them starts the page from its top, so that waits for the open item to close.
+  const waiting = useRef(false);
   const load = useCallback(async () => {
-    setView(await api<HomeView>('/home'));
+    const next = await api<HomeView>('/home');
+    waiting.current = openRef.current !== null && pickedAgain(viewRef.current, next);
+    if (!waiting.current) setView(next);
   }, []);
   useEffect(() => { void load().catch(fail); }, [epoch, fail, load]);
+  useEffect(() => { if (!open && waiting.current) void load().catch(fail); }, [fail, load, open]);
   // The old page stays up until the turn ends, and then the new one takes its place.
   useEffect(() => {
     if (wasAsking.current && !asking) void load().catch(fail);
@@ -114,6 +119,8 @@ export function Home() {
   const ask = useMemo(() => ({ schedule: () => api<Schedule>('/home/schedule'), refresh: async () => (await api<ServerInfo>('/server')).schedule }), []);
   useHomeSwitch(scheduled, { itemOpen: open !== null, answering: asking || continuing, cardWaiting, changing: busy }, reload, ask);
   const change = useCallback((path: string, body: Record<string, unknown> = {}) => run(async () => {
+    // What this returns is newer than what was waiting.
+    waiting.current = false;
     setOpen(null);
     setTryAgain(false);
     setView(await api<HomeView>(path, { method: 'POST', body }));

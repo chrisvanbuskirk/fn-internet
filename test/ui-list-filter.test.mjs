@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { keepAfter, sectionChoices, todayShows } from '../ui/src/lib/list-filter.ts';
+import { keepAfter, leftByNewPick, sectionChoices, todayShows } from '../ui/src/lib/list-filter.ts';
 
 test('a list offers the sections it has, in the sidebar order, and keeps the one chosen', () => {
   assert.deepEqual(sectionChoices(['youtube', 'rss', 'rss', 'mastodon'], 'all'), [['all', 'All sections'], ['rss', 'Websites'], ['youtube', 'YouTube'], ['mastodon', 'Mastodon']]);
@@ -30,4 +30,17 @@ test('Today hides by section and by unread, and keeps one read while it was open
   assert.equal(keepAfter(kept, item('a', 'podcast', false), true).has('a'), false);
   // A change that keeps nothing new returns the same set.
   assert.equal(keepAfter(none, item('b', 'rss', false), false), none);
+});
+
+test('what\'s open stays open when a refresh picks the list again without it', () => {
+  const item = id => ({ id });
+  const open = item('a');
+  const without = [item('b')];
+  assert.equal(leftByNewPick(open, { before: 0, now: 1 }, without), open);
+  assert.equal(leftByNewPick(open, { before: 0, now: 1 }, [...without, open]), null, 'still listed, so the list shows it');
+  // Removed, or hidden by a filter: the one that took its place opens, as before.
+  assert.equal(leftByNewPick(open, { before: 1, now: 1 }, without), null);
+  assert.equal(leftByNewPick(null, { before: 0, now: 1 }, without), null);
+  // Lists that are never picked again don't count picks.
+  assert.equal(leftByNewPick(open, { before: undefined, now: undefined }, without), null);
 });

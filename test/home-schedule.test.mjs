@@ -14,7 +14,7 @@ import { HomeChoiceError, InternetService } from '../dist/core/service.js';
 import { HomeConflict } from '../dist/core/store.js';
 import { closeWebServer, createWebServer } from '../dist/adapters/web.js';
 import { runCli } from '../dist/adapters/cli.js';
-import { holdsSwitch, nextLook, refreshPending, scheduleMoved, switchDue, waitedForRefresh } from '../ui/src/lib/home-schedule.ts';
+import { holdsSwitch, nextLook, pickedAgain, refreshPending, scheduleMoved, switchDue, waitedForRefresh } from '../ui/src/lib/home-schedule.ts';
 import { otherDevice } from './fixtures/other-device.mjs';
 
 const at = (month, day, hour, minute = 0) => new Date(2026, month - 1, day, hour, minute).getTime();
@@ -88,6 +88,17 @@ test('the window loads Home again once the time has passed and the person isn\'t
   assert.equal(scheduleMoved({ design: 'a', changesAt }, { showing: { id: 'a' }, changesAt }), false);
   assert.equal(scheduleMoved({ design: 'a', changesAt }, { showing: { id: 'b' }, changesAt }), true);
   assert.equal(scheduleMoved({ design: 'a', changesAt: null }, { showing: { id: 'a' }, changesAt }), true);
+});
+
+test('only other items in the same design on the same day wait for an open item', () => {
+  const view = (ids, change = {}) => ({ version: 2, date: '2026-11-11', design: { id: 'one', name: 'One' }, items: ids.map(id => ({ id, read: false, saved: false })), ...change });
+  assert.equal(pickedAgain(view(['a', 'b']), view(['c', 'b'])), true);
+  assert.equal(pickedAgain(view(['a', 'b']), view(['a'])), true);
+  assert.equal(pickedAgain(view(['a', 'b']), view(['a', 'b'])), false, 'a mark changes, and nothing moves');
+  assert.equal(pickedAgain(view(['a']), view(['b'], { version: 3 })), false, 'a change someone asked for shows at once');
+  assert.equal(pickedAgain(view(['a']), view(['b'], { design: { id: 'two', name: 'Two' } })), false);
+  assert.equal(pickedAgain(view(['a']), view(['b'], { date: '2026-11-12' })), false);
+  assert.equal(pickedAgain(null, view(['b'])), false);
 });
 
 test('a design that starts with a refresh waits for it, so the day\'s selection has what it brought', () => {

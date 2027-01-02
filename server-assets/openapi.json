@@ -23907,7 +23907,7 @@
           },
           "afterRefresh": {
             "type": "boolean",
-            "description": "Whether this was picked once a refresh of everything had finished that day. One that wasn't came from an earlier day's library, so the day's first such refresh that brings anything in picks again, once, keeping what was read or saved in its place."
+            "description": "Whether this was picked once a refresh of everything had finished that day. One that wasn't came from an earlier day's library, and every such refresh that brings anything in picks again from what's unread, so read the day again after one. generatedAt says when this was picked."
           },
           "items": {
             "type": "array",

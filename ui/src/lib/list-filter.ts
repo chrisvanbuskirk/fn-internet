@@ -12,7 +12,7 @@ export function sectionChoices(present: Iterable<string>, chosen: string): [stri
 }
 
 /**
- * Whether an item of today's selection shows under these choices. The selection itself never changes: this only hides.
+ * Whether an item of today's selection shows under these choices. This only hides: it never changes the selection.
  * One read while it was open stays in an unread list until the choices change, so nothing vanishes mid-read.
  */
 export function todayShows(item: Pick<Item, 'id' | 'connectorId' | 'read'>, section: string, show: Show, kept: ReadonlySet<string>): boolean {
@@ -27,4 +27,13 @@ export function keepAfter(kept: ReadonlySet<string>, updated: Pick<Item, 'id' | 
   const next = new Set(kept);
   next.delete(updated.id);
   return next;
+}
+
+/**
+ * The open item, when a list was picked again without the person asking and no longer holds it. It stays open beside the
+ * new list, so a refresh never takes away what's being read.
+ */
+export function leftByNewPick<T extends { id: string }>(open: T | null, picks: { before: number | undefined; now: number | undefined }, items: readonly { id: string }[]): T | null {
+  if (!open || picks.before === picks.now) return null;
+  return items.some(item => item.id === open.id) ? null : open;
 }

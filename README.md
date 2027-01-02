@@ -60,7 +60,7 @@ Reading one article or listening to one episode now means getting past pop-ups, 
         <img alt="Today: a short selection grouped by source, with one article open" src="docs/images/app/today-light.webp" width="100%">
       </picture>
       <h3>Today</h3>
-      Up to 20 items from all your sections, each with the reason it was picked. Once the morning's refresh is in, it stays put until you ask for a new selection, so you can finish and close the app.
+      Up to 20 items from all your sections, each with the reason it was picked. Each refresh picks it again, so new items take the place of the ones you've read, and it never grows past 20, so you can finish and close the app.
     </td>
     <td width="50%" valign="top">
       <picture>
