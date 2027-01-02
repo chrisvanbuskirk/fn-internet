@@ -20,7 +20,7 @@ const CRASH_WINDOW: Duration = Duration::from_secs(60);
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
 const STOP_TIMEOUT: Duration = Duration::from_secs(8);
 const READER_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
-/// Longer than launchd leaves between two starts and a server waits for the last one to let go of the library, together.
+/// Longer than the system leaves between two starts and a server waits for the last one to let go of the library, together.
 const SERVICE_TIMEOUT: Duration = Duration::from_secs(25);
 /// macOS was seen to fail to start any new service for a minute or two at a time.
 const MEND_EVERY: Duration = Duration::from_secs(30);
@@ -419,7 +419,7 @@ impl ServerManager {
                     return true;
                 }
                 found = manager.look(&version);
-                let refused = asked.as_mut().is_none_or(|asked| asked.try_wait().is_ok_and(|ended| ended.is_some_and(|status| !status.success())));
+                let refused = asked.as_mut().is_none_or(|asked| asked.refused());
                 let mut stuck = false;
                 if matches!(found, Found::Nobody) && looked.elapsed() >= Duration::from_secs(1) {
                     looked = Instant::now();

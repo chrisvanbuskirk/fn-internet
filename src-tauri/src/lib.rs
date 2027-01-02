@@ -751,7 +751,7 @@ fn overrides_from_environment() -> Overrides {
 }
 
 pub fn run() {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     if let Some(code) = service::command(&std::env::args().skip(1).collect::<Vec<_>>()) {
         std::process::exit(code);
     }
@@ -779,7 +779,7 @@ pub fn run() {
             let data_dir = std::env::var_os("FN_INTERNET_DATA_DIR").map(PathBuf::from).or(development);
             let binary = server::bundled_binary()?;
             let as_saved = overrides == Overrides::default();
-            let socket = as_saved.then(|| config_dir.join("server.sock"));
+            let socket = as_saved.then(|| config_dir.join(background::MEETING_PLACE));
             // The system starts it with nothing but the saved settings, so it's not for a launch that was told anything else.
             let service = as_saved && data_dir.is_none() && service::available(&app.config().identifier);
             let server = ServerManager::new(handle.clone(), ServerPaths { binary, data_dir, log, no_automatic_backups: overrides.no_refresh, socket, service }, &settings);

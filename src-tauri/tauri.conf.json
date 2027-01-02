@@ -83,6 +83,11 @@
         "Library/LaunchAgents/com.fninternet.desktop.server.plist": "LaunchAgent.plist"
       }
     },
+    "windows": {
+      "nsis": {
+        "installerHooks": "installer-hooks.nsh"
+      }
+    },
     "linux": {
       "deb": {
         "depends": [

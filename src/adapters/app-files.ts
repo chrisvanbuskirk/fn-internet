@@ -18,7 +18,7 @@ export interface AppFiles {
   settings: string;
   /** How the server is doing, for an app that finds nobody at the socket. */
   status: string;
-  /** Where the app listens to a server it didn't start. */
+  /** Where the app listens to a server it didn't start: a socket, and on Windows a file that says how to reach one. */
   socket: string;
   log: string;
 }
@@ -30,13 +30,14 @@ export function appFiles(id = APP_ID, platform: NodeJS.Platform = process.platfo
   const [settings, logs] = platform === 'darwin' ? [join(home, 'Library', 'Application Support', id), join(home, 'Library', 'Logs', id)]
     : platform === 'win32' ? [join(env.APPDATA || join(home, 'AppData', 'Roaming'), id), join(env.LOCALAPPDATA || join(home, 'AppData', 'Local'), id, 'logs')]
       : [join(absolute(env.XDG_CONFIG_HOME, join(home, '.config')), id), join(absolute(env.XDG_DATA_HOME, join(home, '.local', 'share')), id, 'logs')];
-  return filesBeside(join(settings, 'desktop-settings.json'), join(logs, 'server.log'));
+  return filesBeside(join(settings, 'desktop-settings.json'), join(logs, 'server.log'), platform);
 }
 
 /** The same for settings kept somewhere else, as a development copy's are. */
-export function filesBeside(settings: string, log = join(dirname(settings), 'server.log')): AppFiles {
+export function filesBeside(settings: string, log = join(dirname(settings), 'server.log'), platform: NodeJS.Platform = process.platform): AppFiles {
   const folder = dirname(resolve(settings));
-  return { settings: resolve(settings), log: resolve(log), status: join(folder, 'server-status.json'), socket: join(folder, 'server.sock') };
+  // `MEETING_PLACE` in `src-tauri/src/background.rs` is the same name.
+  return { settings: resolve(settings), log: resolve(log), status: join(folder, 'server-status.json'), socket: join(folder, platform === 'win32' ? 'server-door.json' : 'server.sock') };
 }
 
 const programPath = z.string().refine(value => { try { validateAgentCliPath(value); return true; } catch { return false; } }).nullable().default(null);

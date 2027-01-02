@@ -113,6 +113,29 @@ jobs:
       - run: node scripts/smoke-sidecar.mjs
       - run: cargo test --manifest-path src-tauri/Cargo.toml
 
+  windows-background:
+    # Installs the app on the runner the way people do, turns the background server on, and has Windows run it with and without
+    # the app. Tags build the installer in Bundle instead.
+    if: inputs.hosted || github.ref == 'refs/heads/develop'
+    name: Installer and background server (Windows x64)
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - run: npm ci
+      - run: npm run ui:build
+      - run: npm run sidecar
+      - run: npx tauri build --bundles nsis --no-sign
+      - shell: bash
+        run: node scripts/check-windows-background.mjs src-tauri/target/release/bundle/nsis/*-setup.exe
+
   key-store:
     # Writes a random value to each system's real credential store and removes it, inside the packaged server.
     if: inputs.hosted || startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/develop'
