@@ -29,7 +29,7 @@ function library(t) {
   return { service, sources, show, fill, yesterday, titles };
 }
 
-test('a selection made before the day\'s first refresh is picked again by that refresh, around what was read or saved', async t => {
+test('a refresh of everything picks the day\'s selection again: what was read leaves, and what came in takes its place', async t => {
   const { service, fill, yesterday, titles } = library(t);
   await yesterday();
   const morning = service.dailyEdition();
@@ -38,7 +38,8 @@ test('a selection made before the day\'s first refresh is picked again by that r
   assert.ok(titles().every(title => title.includes(' old ')));
   const read = morning.items[2], saved = morning.items[5];
   service.itemUpdate(read.id, { read: true });
-  service.itemUpdate(saved.id, { saved: true });
+  service.itemUpdate(saved.id, { saved: true, read: true });
+  assert.deepEqual(service.dailyEdition().items.map(item => item.id), morning.items.map(item => item.id), 'reading and saving move nothing by themselves');
 
   fill('new', HOUR);
   const { run } = await service.collectNow({}, 'app');
@@ -47,46 +48,81 @@ test('a selection made before the day\'s first refresh is picked again by that r
   const after = service.dailyEdition();
   assert.equal(after.afterRefresh, true);
   assert.equal(after.items.length, 20);
-  assert.equal(after.items[2].id, read.id, 'what was read keeps its place');
-  assert.equal(after.items[5].id, saved.id, 'and what was saved');
-  assert.equal(after.completed, 1);
-  const others = after.items.filter(item => item.id !== read.id && item.id !== saved.id);
-  assert.ok(others.every(item => item.title.includes(' new ')), 'the rest is from what the refresh brought');
+  assert.equal(after.completed, 0);
+  assert.ok(!after.items.some(item => item.id === read.id || item.id === saved.id), 'what was read has made room');
+  assert.ok(after.items.every(item => item.title.includes(' new ')));
   assert.equal(new Set(after.items.map(item => item.id)).size, 20, 'nothing twice');
   assert.notEqual(after.generatedAt, morning.generatedAt);
+  assert.equal(service.itemRead(saved.id).saved, true, 'and is still in Saved');
 });
 
-test('after that it stays fixed, whatever later refreshes bring', async t => {
+test('so does every later one that day, and between them it stays fixed', async t => {
+  const { service, fill, yesterday, titles } = library(t);
+  await yesterday();
+  fill('new', HOUR);
+  await service.collectNow({}, 'app');
+  const noon = service.dailyEdition();
+  assert.ok(noon.items.some(item => item.title.includes(' new ')));
+  assert.deepEqual(service.dailyEdition(), noon);
+
+  fill('newer', 60_000);
+  assert.equal((await service.collectNow({}, 'app')).run.inserted, 24);
+  const evening = service.dailyEdition();
+  assert.ok(titles().every(title => title.includes(' newer ')), titles().join(', '));
+  assert.notEqual(evening.generatedAt, noon.generatedAt);
+  for (const item of evening.items.slice(0, 3)) service.itemUpdate(item.id, { read: true });
+  assert.deepEqual(service.dailyEdition().items.map(item => item.id), evening.items.map(item => item.id));
+  assert.equal(service.dailyEdition().completed, 3);
+
+  await service.collectNow({}, 'app');
+  assert.deepEqual(service.dailyEdition().items.map(item => item.id), evening.items.map(item => item.id), 'one that brought nothing leaves it');
+});
+
+test('the scheduled refresh picks it again too', async t => {
   const { service, fill, yesterday, titles } = library(t);
   await yesterday();
   service.dailyEdition();
   fill('new', HOUR);
-  await service.collectNow({}, 'app');
-  const settled = service.dailyEdition();
-
-  fill('newer', 60_000);
-  assert.equal((await service.collectNow({}, 'app')).run.inserted, 24);
-  assert.deepEqual(service.dailyEdition().items.map(item => item.id), settled.items.map(item => item.id));
-  assert.equal(service.dailyEdition().generatedAt, settled.generatedAt);
-  assert.ok(!titles().some(title => title.includes(' newer ')));
-
-  // Asking for a new selection is still the person's to do, and it counts as picked after a refresh.
-  const asked = service.dailyEdition({ rebuild: true });
-  assert.equal(asked.afterRefresh, true);
-  assert.ok(asked.items.some(item => item.title.includes(' newer ')));
+  // A day on, by the service's own clock, so every source is due. The selection's date is still today's.
+  const now = service.now;
+  service.now = () => Date.now() + 24 * HOUR;
+  const { items } = await service.refresh();
+  service.now = now;
+  assert.equal(items.filter(item => item.inserted > 0).length, 8);
+  assert.ok(titles().every(title => title.includes(' new ')));
 });
 
-test('a selection picked once the day\'s refresh has run is never picked again', async t => {
-  const { service, fill, yesterday } = library(t);
+test('Home is filled again with it, and nothing but a refresh of everything moves the page', async t => {
+  const { service, fill, yesterday, sources } = library(t);
   await yesterday();
+  const shown = () => service.homeRead().items.map(item => item.id);
+  const morning = shown();
+  assert.ok(morning.length >= 15);
+  service.itemUpdate(morning[0], { read: true });
   fill('new', HOUR);
+  await service.sync(sources[0].id);
+  assert.deepEqual(shown(), morning);
   await service.collectNow({}, 'app');
-  const first = service.dailyEdition();
-  assert.equal(first.afterRefresh, true);
+  const today = new Set(service.dailyEdition().items.map(item => item.id));
+  const after = shown();
+  assert.ok(!after.includes(morning[0]));
+  assert.ok(after.filter(id => today.has(id)).length >= 15);
+  assert.ok(after.every(id => !morning.includes(id)));
+});
 
-  fill('newer', 60_000);
-  await service.collectNow({}, 'app');
-  assert.deepEqual(service.dailyEdition().items.map(item => item.id), first.items.map(item => item.id));
+test('with nothing unread left to pick, what was there stays', async t => {
+  const { service, sources, fill, yesterday } = library(t);
+  await yesterday();
+  const morning = service.dailyEdition();
+  service.itemsMarkRead({ ids: morning.items.map(item => item.id) });
+  const rest = service.itemList({ unread: true, limit: 100 }).items.map(item => item.id);
+  if (rest.length) service.itemsMarkRead({ ids: rest });
+  // What comes in is from a source the person pauses before the day is read again.
+  fill('new', HOUR, [sources[0].name]);
+  const collect = service.collectNow({}, 'app');
+  service.sourceUpdate(sources[0].id, { enabled: false });
+  await collect;
+  assert.equal(service.dailyEdition().total > 0, true);
 });
 
 test('a refresh that brings nothing, one section, or one source leaves the selection alone, and the next full one still picks again', async t => {
@@ -139,8 +175,7 @@ test('a refresh that already ran counts when the selection is next read, as afte
 
   const now = service.dailyEdition();
   assert.equal(now.afterRefresh, true);
-  assert.equal(now.items[4].id, read.id, 'what was read keeps its place');
-  assert.ok(now.items.filter(item => item.id !== read.id).every(item => item.title.includes(' new ')));
+  assert.ok(now.items.every(item => item.id !== read.id && item.title.includes(' new ')));
   // Reading again changes nothing more.
   assert.deepEqual(service.dailyEdition().items.map(item => item.id), now.items.map(item => item.id));
   assert.equal(service.dailyEdition().generatedAt, now.generatedAt);

@@ -221,6 +221,7 @@ struct ReaderView: View {
                 Task {
                     await library.flushPendingChanges()
                     await library.syncChanges()
+                    await library.readTodayAgain()
                 }
             }
         }

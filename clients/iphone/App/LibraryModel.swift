@@ -320,6 +320,14 @@ final class LibraryModel {
         }
     }
 
+    /// Reads Today again for someone coming back to it, because the server picks it again after each refresh that brings
+    /// something in. Nothing else that's showing is read again.
+    func readTodayAgain() async {
+        guard collection == .today, selectedSourceId == nil,
+              activeQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        await read(.today)
+    }
+
     func loadSources() async {
         guard connected else { return }
         let began = session

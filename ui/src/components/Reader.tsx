@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { ArrowUpRight, AudioLines, Bookmark, Check, CheckCheck, Copy, Download, ExternalLink, ListMinus, ListPlus, MessageSquare, Pause, Play, SlidersHorizontal, X } from 'lucide-react';
 import { refreshCited, useAgentStatus, useChosenRuntime, useThread } from '../lib/agent.ts';
 import { api } from '../lib/api.ts';
 import { useApp } from '../lib/context.ts';
 import { ago, plural } from '../lib/format.ts';
 import { articleToFetch, linkHost, safeLink } from '../lib/links.ts';
+import { leftByNewPick } from '../lib/list-filter.ts';
 import { native } from '../lib/native.ts';
 import { besideAfter, showsPage, type Beside, type BesideEvent } from '../lib/page-beside.ts';
 import { episodePath, usePodcastPlayback } from '../lib/podcast-playback.tsx';
@@ -60,10 +61,12 @@ export interface ReaderSection { id: string; title?: string; href?: string; item
 const ARRIVAL_READ_MS = 3_000;
 
 /** The shared reading layout: a list of items beside the selected item. */
-export function Reader({ head, banner, sections: given, onChange, onPatch, empty, foot, onEndReached, ask, list, pane, paneKey, paneBack }: {
+export function Reader({ head, banner, sections: given, pick, onChange, onPatch, empty, foot, onEndReached, ask, list, pane, paneKey, paneBack }: {
   head: ReactNode;
   banner?: ReactNode;
   sections: ReaderSection[];
+  /** Counts the times a list was picked again by itself. What's open stays open when the next pick drops it. */
+  pick?: number | undefined;
   /** A list that isn't items, such as people, in place of the sections. What it opens shows in `pane`. */
   list?: ReactNode;
   /** What the reading pane shows while no item is open, such as a person's page. It's handed the way to open one of its items there. */
@@ -114,10 +117,24 @@ export function Reader({ head, banner, sections: given, onChange, onPatch, empty
   const index = items.findIndex(item => item.id === selectedId);
   if (index >= 0) lastIndex.current = index;
   // Something is always open, and removing the open item moves to the one that took its place.
-  const listed = index >= 0 ? items[index]! : items[Math.min(lastIndex.current, items.length - 1)] ?? null;
+  const listed = index >= 0 ? items[index]! : items[Math.min(Math.max(lastIndex.current, 0), items.length - 1)] ?? null;
   const selected = citedOpen ?? listed;
+  // Once a person has chosen something or marked it themselves, nothing here marks an item by itself.
+  const acted = useRef(false);
   useEffect(() => { setPlace('closed'); setCitedOpen(null); }, [ask?.section]);
   useEffect(() => { setCitedOpen(null); }, [paneKey]);
+  // Before the new list is painted, so the pane never shows another item in between.
+  const showedPick = useRef<{ pick: number | undefined; selected: Item | null }>({ pick, selected });
+  useLayoutEffect(() => {
+    const left = leftByNewPick(showedPick.current.selected, { before: showedPick.current.pick, now: pick }, items);
+    showedPick.current = { pick, selected: left ?? selected };
+    if (!left) return;
+    // What's listed now wasn't chosen and isn't showing, so it mustn't count as read by being there.
+    acted.current = true;
+    // The next one down is the new list's first.
+    lastIndex.current = -1;
+    setCitedOpen(left);
+  });
 
   // A page opened from an item shows in its pane, beside the list. The ref is what the next event acts on.
   const [beside, setBeside] = useState<Beside>(null);
@@ -145,8 +162,6 @@ export function Reader({ head, banner, sections: given, onChange, onPatch, empty
   useReadAgain(() => selected ? [selected, ...items] : items, id => api<Item>(`/items/${encodeURIComponent(id)}`), updated => merge(updated, true));
   // Reading an item in the pane is reading it, and an unread list keeps it while it's open, so it doesn't vanish mid-read.
   const markRead = useCallback((item: Item) => { if (!item.read) void patch(item, { read: true }, true).catch(fail); }, [fail, patch]);
-  // Once a person has chosen something or marked it themselves, nothing here marks an item by itself.
-  const acted = useRef(false);
   const choose = useCallback((id: string) => {
     acted.current = true;
     moveBeside({ type: 'chose', itemId: id });
@@ -250,7 +265,7 @@ export function Reader({ head, banner, sections: given, onChange, onPatch, empty
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
       const target = event.target as HTMLElement;
       if (['INPUT', 'SELECT', 'TEXTAREA'].includes(target.tagName)) return;
-      const position = listed ? items.indexOf(listed) : -1;
+      const position = listed && lastIndex.current >= 0 ? items.indexOf(listed) : -1;
       const move = (step: number) => {
         const next = items[position + step];
         if (next) choose(next.id);

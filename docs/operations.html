@@ -276,7 +276,7 @@ PY
 <tr><td>X has sources but no posts</td><td>Paused/enabled state, account authorization, developer credits</td><td>Select intended paid feeds before enabling collection; do not bulk-enable to diagnose</td></tr>
 <tr><td>OAuth callback is rejected</td><td>Exact callback URI including port/path, same browser, pending state, Tailscale reachability</td><td>Start a new consent attempt after correcting the mismatch</td></tr>
 <tr><td>YouTube was connected, later requires consent</td><td>Grant revocation/expiry and Google Testing status</td><td>Reauthorize and use the intended personal-use OAuth configuration</td></tr>
-<tr><td>Today does not change after collection</td><td>Existing daily selection and its date</td><td>Expected for a nonempty selection; use Everything or explicitly request a new selection</td></tr>
+<tr><td>Today does not change after collection</td><td>Whether it was a refresh of everything, and whether it brought anything in</td><td>Expected when it brought nothing new, or only one section or source was refreshed; use Everything or explicitly request a new selection</td></tr>
 <tr><td>CLI/MCP shows another library</td><td><code>--data-dir</code>, <code>FN_INTERNET_DATA_DIR</code>, and job arguments</td><td>Point each adapter to the same intended directory</td></tr>
 <tr><td>Credential permissions error</td><td>Ownership, symlink/hardlink status, directory/file mode</td><td>Correct only the intended private path; do not relax validation or recursively expose the library</td></tr>
 <tr><td>Old executable rejects database version</td><td>Code revision and snapshot schema version</td><td>Use a compatible build or a separate matching pre-upgrade restore</td></tr>
