@@ -751,7 +751,6 @@ fn overrides_from_environment() -> Overrides {
 }
 
 pub fn run() {
-    #[cfg(any(target_os = "macos", windows))]
     if let Some(code) = service::command(&std::env::args().skip(1).collect::<Vec<_>>()) {
         std::process::exit(code);
     }

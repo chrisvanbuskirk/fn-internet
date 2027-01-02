@@ -136,6 +136,29 @@ jobs:
       - shell: bash
         run: node scripts/check-windows-background.mjs src-tauri/target/release/bundle/nsis/*-setup.exe
 
+  linux-background:
+    # The same with the .deb and the AppImage, and it logs the runner's account out and in. On the system the installers are built on.
+    if: inputs.hosted || github.ref == 'refs/heads/develop'
+    name: Packages and background server (Linux x64)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install webview libraries, and a screen to open the app on
+        run: sudo apt-get update && sudo apt-get install -y build-essential libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf libasound2-dev cmake libclang-dev libfuse2 xvfb openbox wmctrl
+      - run: npm ci
+      - run: npm run ui:build
+      - run: npm run sidecar
+      - run: npx tauri build --bundles deb,appimage --no-sign
+      - run: node scripts/check-linux-background.mjs src-tauri/target/release/bundle/deb/*.deb src-tauri/target/release/bundle/appimage/*.AppImage
+
   key-store:
     # Writes a random value to each system's real credential store and removes it, inside the packaged server.
     if: inputs.hosted || startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/develop'

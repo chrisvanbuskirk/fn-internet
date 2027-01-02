@@ -112,7 +112,7 @@
 
 <h2 id="keep-the-server-running">Keep the server running after you quit</h2>
 <p>The app comes with a server, which collects your library and answers your phones. Closing the window leaves both running, with the app in the menu bar or tray. Quitting stops the server too, unless you let it run in the background. Under <strong>What happens when you…</strong> in <strong>Server &amp; About</strong>, three lines say what the server does when you close the window, quit, or log out, with your switches as they are now, and they change as you change the switches.</p>
-<p>On Windows, or on a Mac with macOS 13 or later, turn on <strong>Settings → Server &amp; About → Keep the server running after you quit</strong>. It's off until you do. Turning it on or off restarts the server, so the switch shows that it's working until the server is back. Once it's on:</p>
+<p>On Windows, on a Mac with macOS 13 or later, or on a Linux computer that uses systemd, as most do, turn on <strong>Settings → Server &amp; About → Keep the server running after you quit</strong>. It's off until you do. Turning it on or off restarts the server, so the switch shows that it's working until the server is back. Once it's on:</p>
 <ul>
 <li><strong>Quitting closes only the app.</strong> Refreshes, podcast downloads, automations, and backups still run when they're due, and your phones can still reach the library.</li>
 <li><strong>It starts without the app,</strong> when you log in, and again if it stops by itself. After five quick failures in a row it stays stopped, and the app says why when you open it.</li>
@@ -121,8 +121,9 @@
 <li><strong>Your computer still has to be awake, with you logged in.</strong> Nothing runs while it sleeps or after you log out. A refresh it slept through runs once when it wakes.</li>
 <li><strong>macOS lists it</strong> under fn internet in <strong>System Settings → General → Login Items &amp; Extensions</strong>. If it's turned off there, macOS won't start it, and the app's setting says so and opens that page.</li>
 <li><strong>Windows lists it</strong> in <strong>Task Scheduler</strong>, as <strong>fn internet server</strong> and your account's identifier. It needs no administrator, and it's only for you: other people on the computer turn on their own.</li>
+<li><strong>Linux lists it</strong> as <code>com.fninternet.desktop.server.service</code> under <code>systemctl --user</code>, and it's only for you there too. On a computer with no screen, <code>loginctl enable-linger</code> lets it run while you're not logged in.</li>
 </ul>
-<p>On a Mac, turn it off before you delete the app, so your Mac doesn't go on looking for a server that's gone. On Windows, uninstalling the app does that for you. Linux doesn't have this yet, so quitting stops the server there.</p>
+<p>On a Mac, or with an AppImage, turn it off before you delete the app, so nothing goes on looking for a server that's gone. Uninstalling the app on Windows, or its <code>.deb</code> or <code>.rpm</code>, stops the server for you.</p>
 
 <h2 id="feed-subscriptions">Move subscriptions with OPML</h2>
 <p>Open <strong>Connections → Import / Export OPML</strong> on the computer that holds your library. Choose an OPML file from another reader or podcast app, then click <strong>Import feeds</strong>. The app checks new addresses one at a time over public HTTPS. The feed itself tells the app whether to add it to Websites or Podcasts. A new subscription keeps the name from your file, or uses the feed title if there is none. The next refresh collects its items. The results show what was added, already present, or skipped. You can stop after the current feed and import the file again later.</p>
@@ -155,7 +156,7 @@
 <p>If the server can't start, the window says why: the port is taken, the library's file is damaged, its disk is full, another program has it open, or its folder can't be read or written. <strong>Try again</strong> starts it again once that's put right, and <strong>Show log</strong> opens the log. When the library itself is the problem, it also lists the newest backups, so you can <a href="operations.html#restore-in-the-app">go back to one</a> from there.</p>
 
 <h3 id="a-server-that-runs-by-itself">A server that runs by itself</h3>
-<p>The packaged server can also run with no app to start it: <code>fn-internet-server --service</code>. On macOS and Windows, <a href="#keep-the-server-running">Keep the server running after you quit</a> has the system start it that way. Nothing does on Linux yet.</p>
+<p>The packaged server can also run with no app to start it: <code>fn-internet-server --service</code>. <a href="#keep-the-server-running">Keep the server running after you quit</a> has the system start it that way.</p>
 <p>What the shell does for the server it starts, this one does for itself:</p>
 <table>
 <thead><tr><th>Concern</th><th>A server the app started</th><th>A server that runs by itself</th></tr></thead>
@@ -190,7 +191,17 @@
 <li><strong>The installer knows about it.</strong> <code>src-tauri/installer-hooks.nsh</code> starts the server again after a new version is put in place, whether or not you open the app, and uninstalling turns it off.</li>
 <li><strong>Without a window,</strong> <code>fn-internet.exe --background-server on</code> in the app's folder turns it on, and <code>off</code> and <code>status</code> do what they say.</li>
 </ul>
-<p><code>scripts/check-mac-background.mjs</code> and <code>scripts/check-windows-background.mjs</code> try all of this with the built app on GitHub's computers, after every merge. They install the app and make a library, so they refuse to run anywhere else. Logging out and in again is the one thing they can't do.</p>
+<p>On Linux it's a systemd user service, which <code>src-tauri/src/service_linux.rs</code> writes to <code>~/.config/systemd/user</code> and enables:</p>
+<ul>
+<li><strong>It runs the app's own program</strong> with <code>--background-server run</code>, and the server takes that program's place, so it's the one systemd watches. For an AppImage it runs the file itself, because the server inside has no path until the AppImage is open.</li>
+<li><strong>systemd follows the rule above:</strong> it starts another after 5 seconds when the server ends badly or something else tells it to end, and none after 0. It never gives up by itself, because the server does that.</li>
+<li><strong>It starts at your first login and ends at your last logout,</strong> over SSH too. If your keyring isn't open yet by then, whatever needs a saved key waits, and the server <a href="operations.html#how-secrets-are-stored">asks again by itself</a>.</li>
+<li><strong>Opening the app checks the file</strong> and writes it again only if the app has moved or the definition has changed. Without the program, it does nothing, so an app that was deleted leaves no errors behind.</li>
+<li><strong>A new <code>.deb</code> or <code>.rpm</code> leaves the last version's server running</strong> until you open the app or log in again. Uninstalling one runs <code>src-tauri/before-remove.sh</code>, which stops the server of everyone who's logged in.</li>
+<li><strong>Without systemd,</strong> or from an AppImage told to unpack itself, there's no setting, and quitting stops the server.</li>
+<li><strong>Without a window,</strong> <code>fn-internet --background-server on</code>, or the same with the AppImage, turns it on, and <code>off</code> and <code>status</code> do what they say.</li>
+</ul>
+<p><code>scripts/check-mac-background.mjs</code>, <code>scripts/check-windows-background.mjs</code>, and <code>scripts/check-linux-background.mjs</code> try all of this with the built app on GitHub's computers, after every merge. They install the app and make a library, so they refuse to run anywhere else. Only the Linux one can log out and in again.</p>
 <p>To try one on a development library, with the app closed:</p>
 <pre><code class="language-sh">src-tauri/binaries/fn-internet-server-* --service --settings .data/dev/desktop-settings.json --data-dir .data/dev \
   --port 4327 --dev-origin http://localhost:1420 --dev-plain-credentials
