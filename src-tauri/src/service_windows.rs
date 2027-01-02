@@ -160,7 +160,7 @@ pub fn register() -> Result<(), String> {
     account()
         .and_then(|account| {
             with_tasks(move |tasks| unsafe {
-                // Windows tells the person, and whatever guards their computer, each time a program sets one up.
+                // A program that kept setting one up would look bad to whatever guards this computer.
                 if let Ok(there) = tasks.GetTask(&name(&account)) {
                     let said = there.Xml()?.to_string();
                     if there.Enabled()?.as_bool() && ours.iter().all(|part| said.contains(part)) {
